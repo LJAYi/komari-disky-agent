@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/komari-monitor/komari-agent/dnsresolver"
+	"github.com/komari-monitor/komari-agent/extensions"
 	"github.com/komari-monitor/komari-agent/monitoring/netstatic"
 	monitoring "github.com/komari-monitor/komari-agent/monitoring/unit"
 	"github.com/komari-monitor/komari-agent/server"
@@ -27,9 +29,9 @@ import (
 var flags = pkg_flags.GlobalConfig
 
 var RootCmd = &cobra.Command{
-	Use:   "komari-agent",
-	Short: "komari agent",
-	Long:  `komari agent`,
+	Use:   "komari-disky-agent",
+	Short: "Komari-compatible agent with extension providers",
+	Long:  `Komari Disky Agent preserves the official agent transport and adds optional extension providers.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		loadFromEnv() // 从环境变量加载配置，覆盖解析
 		if flags.ConfigFile != "" {
@@ -84,7 +86,7 @@ var RootCmd = &cobra.Command{
 			}
 		}
 
-		log.Println("Komari Agent", update.CurrentVersion)
+		log.Println("Komari Disky Agent", update.CurrentVersion)
 		log.Println("Github Repo:", update.Repo)
 
 		// 设置 DNS 解析行为
@@ -101,6 +103,31 @@ var RootCmd = &cobra.Command{
 			err := handleAutoDiscovery()
 			if err != nil {
 				return fmt.Errorf("auto-discovery failed: %w", err)
+			}
+		}
+
+		if !flags.DisableExtensions && flags.SnapshotURL != "" {
+			timeout := time.Duration(flags.SnapshotTimeout) * time.Second
+			client, err := extensions.NewClient(extensions.ClientConfig{
+				URL: flags.SnapshotURL, Token: flags.Token, Timeout: timeout,
+				MaxRetries: flags.SnapshotMaxRetries,
+			})
+			if err != nil {
+				return fmt.Errorf("configure extension snapshot client: %w", err)
+			}
+			if len(extensions.DefaultRegistry.Providers()) == 0 {
+				log.Println("Extension snapshot client configured; no providers are enabled")
+			} else {
+				manager, err := extensions.NewManager(
+					extensions.DefaultRegistry,
+					client,
+					time.Duration(flags.SnapshotInterval)*time.Second,
+					nil,
+				)
+				if err != nil {
+					return fmt.Errorf("configure extension manager: %w", err)
+				}
+				go manager.Run(stopCtx)
 			}
 		}
 		diskList, err := monitoring.DiskList()
@@ -156,6 +183,9 @@ func Execute() {
 }
 
 func init() {
+	flags.SnapshotInterval = 30
+	flags.SnapshotTimeout = 10
+	flags.SnapshotMaxRetries = 2
 	RootCmd.PersistentFlags().StringVarP(&flags.Token, "token", "t", "", "API token")
 	//RootCmd.MarkPersistentFlagRequired("token")
 	RootCmd.PersistentFlags().StringVarP(&flags.Endpoint, "endpoint", "e", "", "API endpoint")
@@ -185,6 +215,11 @@ func init() {
 	RootCmd.PersistentFlags().IntVar(&flags.ProtocolVersion, "protocol-version", 2, "Report protocol version (1 or 2)")
 	RootCmd.PersistentFlags().BoolVar(&flags.DisableCompression, "disable-compression", false, "Disable v2 gzip/permessage-deflate compression")
 	RootCmd.PersistentFlags().StringVar(&flags.PreferIPVersion, "prefer-ip-version", "", "Prefer IP version for dashboard connections: 4 or 6")
+	RootCmd.PersistentFlags().BoolVar(&flags.DisableExtensions, "disable-extensions", false, "Disable extension providers and plugin snapshots")
+	RootCmd.PersistentFlags().StringVar(&flags.SnapshotURL, "snapshot-url", "", "Komari Disky Plugin snapshot endpoint (disabled when empty)")
+	RootCmd.PersistentFlags().IntVar(&flags.SnapshotInterval, "snapshot-interval", 30, "Extension snapshot interval in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.SnapshotTimeout, "snapshot-timeout", 10, "Extension snapshot HTTP timeout in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.SnapshotMaxRetries, "snapshot-max-retries", 2, "Extension snapshot retry count")
 	RootCmd.PersistentFlags().ParseErrorsWhitelist.UnknownFlags = true
 }
 

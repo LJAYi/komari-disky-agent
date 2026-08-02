@@ -29,6 +29,11 @@ type Config struct {
 	ProtocolVersion     int     `json:"protocol_version" env:"AGENT_PROTOCOL_VERSION"`             // 上报协议版本，默认2
 	DisableCompression  bool    `json:"disable_compression" env:"AGENT_DISABLE_COMPRESSION"`       // 禁用v2传输压缩
 	PreferIPVersion     string  `json:"prefer_ip_version" env:"AGENT_PREFER_IP_VERSION"`           // 面板连接优先使用的 IP 版本：4 或 6
+	DisableExtensions   bool    `json:"disable_extensions" env:"DISKY_DISABLE_EXTENSIONS"`         // 禁用扩展 Provider 和插件快照上报
+	SnapshotURL         string  `json:"snapshot_url" env:"DISKY_SNAPSHOT_URL"`                     // Komari Disky Plugin 快照接口
+	SnapshotInterval    int     `json:"snapshot_interval" env:"DISKY_SNAPSHOT_INTERVAL"`           // 扩展资源快照间隔，单位秒
+	SnapshotTimeout     int     `json:"snapshot_timeout" env:"DISKY_SNAPSHOT_TIMEOUT"`             // 单次快照请求超时，单位秒
+	SnapshotMaxRetries  int     `json:"snapshot_max_retries" env:"DISKY_SNAPSHOT_MAX_RETRIES"`     // 快照上报失败后的重试次数
 
 }
 

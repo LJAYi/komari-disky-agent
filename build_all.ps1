@@ -37,7 +37,7 @@ foreach ($goos in $osList) {
 
         Write-Host "Building for $goos/$goarch..." -ForegroundColor $White
 
-        $binaryName = "komari-agent-$goos-$goarch"
+        $binaryName = "komari-disky-agent-$goos-$goarch"
         if ($goos -eq 'windows') { $binaryName = "$binaryName.exe" }
         $outPath = Join-Path $buildDir $binaryName
 

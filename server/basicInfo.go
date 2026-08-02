@@ -58,7 +58,7 @@ func uploadBasicInfo() error {
 		"disk_total":         monitoring.Disk().Total,
 		"gpu_name":           monitoring.GpuName(),
 		"virtualization":     monitoring.Virtualized(),
-		"version":            update.CurrentVersion,
+		"version":            "komari-disky-agent/" + update.CurrentVersion,
 	}
 
 	// 尝试上传完整数据

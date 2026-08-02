@@ -1,71 +1,86 @@
-# komari-agent
+# Komari Disky Agent
 
-## 配置方式
+Komari Disky Agent is a Komari-compatible agent with an optional extension
+provider runtime. It keeps the official Agent's host monitoring, v2 transport,
+POST fallback, ping, remote task, terminal, and self-update behavior, while
+adding a separate path for resource snapshots consumed by
+`komari-disky-plugin`.
 
-agent 参数可以通过命令行参数、环境变量或 JSON 配置文件传入。
+This project is based on
+[komari-monitor/komari-agent](https://github.com/komari-monitor/komari-agent).
+The upstream project and this fork are distributed under the MIT License; see
+[LICENSE](LICENSE).
 
-最小启动示例：
+## Design boundary
+
+- Standard host metrics continue through Komari's native Agent protocol.
+- Extension providers describe nearby resources such as PVE, Docker, WSL, or
+  Slurm without changing the standard report payload.
+- Snapshots are sent only when a plugin endpoint is explicitly configured.
+- A snapshot never declares its own Client UUID. The plugin must derive the
+  source Client from the authenticated Agent token.
+
+The first development stage contains the provider contract, capability
+manifest, and snapshot transport. It intentionally enables no business
+providers yet.
+
+## Basic usage
+
+Existing Komari Agent arguments remain compatible:
 
 ```bash
-./komari-agent --endpoint "https://example.com" --token "your-token"
+./komari-disky-agent --endpoint "https://example.com" --token "your-token"
 ```
 
-使用环境变量：
+Configure the optional snapshot endpoint:
 
 ```bash
-export AGENT_ENDPOINT="https://example.com"
-export AGENT_TOKEN="your-token"
-./komari-agent
+./komari-disky-agent \
+  --endpoint "https://example.com" \
+  --token "your-token" \
+  --snapshot-url "https://example.com/api/disky/v1/snapshots"
 ```
 
-使用 JSON 配置文件：
-
-```bash
-./komari-agent --config ./config.json
-```
-
-`config.json` 示例：
+The same values can be supplied in the JSON config:
 
 ```json
 {
   "endpoint": "https://example.com",
   "token": "your-token",
-  "interval": 3,
-  "disable_auto_update": false,
-  "disable_web_ssh": false,
-  "ignore_unsafe_cert": false
+  "snapshot_url": "https://example.com/api/disky/v1/snapshots",
+  "snapshot_interval": 30,
+  "snapshot_timeout": 10,
+  "snapshot_max_retries": 2
 }
 ```
 
-配置优先级从低到高为：默认值、命令行参数、环境变量、JSON 配置文件。
+Snapshot transport is dormant when `snapshot_url` is empty. It can also be
+disabled with `--disable-extensions` or `DISKY_DISABLE_EXTENSIONS=true`.
 
-常用配置项：
+Run `komari-disky-agent capabilities` to inspect the standard Agent and
+enabled provider capabilities.
 
-表中支持版本表示该参数本身首次在发布 tag 中出现；环境变量和 JSON 配置文件方式从 `1.1.33` 起支持，早于最早 tag 的参数记为 `0.0.9`。
+## Configuration compatibility
 
-| JSON 字段 | 环境变量 | 命令行参数 | 说明 | 支持版本 |
-| --- | --- | --- | --- | --- |
-| `endpoint` | `AGENT_ENDPOINT` | `--endpoint`, `-e` | 面板地址 | `0.0.9` |
-| `token` | `AGENT_TOKEN` | `--token`, `-t` | agent token | `0.0.9` |
-| `interval` | `AGENT_INTERVAL` | `--interval`, `-i` | 数据采集间隔，单位秒 | `0.0.9` |
-| `disable_auto_update` | `AGENT_DISABLE_AUTO_UPDATE` | `--disable-auto-update` | 禁用自动更新 | `0.0.9` |
-| `disable_web_ssh` | `AGENT_DISABLE_WEB_SSH` | `--disable-web-ssh` | 禁用远程控制 | `0.0.9` |
-| `ignore_unsafe_cert` | `AGENT_IGNORE_UNSAFE_CERT` | `--ignore-unsafe-cert`, `-u` | 忽略不安全证书 | `0.0.9` |
-| `include_nics` | `AGENT_INCLUDE_NICS` | `--include-nics` | 仅统计指定网卡，逗号分隔 | `0.0.22` |
-| `exclude_nics` | `AGENT_EXCLUDE_NICS` | `--exclude-nics` | 排除指定网卡，逗号分隔 | `0.0.22` |
-| `include_mountpoints` | `AGENT_INCLUDE_MOUNTPOINTS` | `--include-mountpoint` | 仅统计指定挂载点，分号分隔 | `0.1.0` |
-| `month_rotate` | `AGENT_MONTH_ROTATE` | `--month-rotate` | 流量统计每月重置日期，`0` 为禁用 | `0.1.0` |
-| `auto_discovery_key` | `AGENT_AUTO_DISCOVERY_KEY` | `--auto-discovery` | 自动发现密钥 | `1.0.40` |
-| `custom_dns` | `AGENT_CUSTOM_DNS` | `--custom-dns` | 自定义 DNS 服务器 | `1.0.80` |
-| `enable_gpu` | `AGENT_ENABLE_GPU` | `--gpu` | 启用详细 GPU 监控 | `1.0.80` |
-| `protocol_version` | `AGENT_PROTOCOL_VERSION` | `--protocol-version` | 上报协议版本，默认 `2` | `1.2.10` |
-| `disable_compression` | `AGENT_DISABLE_COMPRESSION` | `--disable-compression` | 禁用 v2 传输压缩 | `1.2.10` |
-| `prefer_ip_version` | `AGENT_PREFER_IP_VERSION` | `--prefer-ip-version` | 优先使用 IP 版本，可选 `4` 或 `6` | 未发布 |
+The upstream `AGENT_*` environment variables and JSON fields are retained.
+Extension-specific settings use `DISKY_*` variables:
 
-完整参数可运行：
+| JSON field | Environment variable | Command flag |
+| --- | --- | --- |
+| `disable_extensions` | `DISKY_DISABLE_EXTENSIONS` | `--disable-extensions` |
+| `snapshot_url` | `DISKY_SNAPSHOT_URL` | `--snapshot-url` |
+| `snapshot_interval` | `DISKY_SNAPSHOT_INTERVAL` | `--snapshot-interval` |
+| `snapshot_timeout` | `DISKY_SNAPSHOT_TIMEOUT` | `--snapshot-timeout` |
+| `snapshot_max_retries` | `DISKY_SNAPSHOT_MAX_RETRIES` | `--snapshot-max-retries` |
 
-```bash
-./komari-agent --help
-```
+Snapshot schema v1 is sent as plain JSON. Compression can be introduced by a
+later schema version after both Agent and Plugin negotiate it explicitly.
 
-详见 `cmd/flags/flags.go` 及 `cmd/root.go`
+See [MIGRATION.md](MIGRATION.md) before replacing an existing official Agent.
+
+## Upstream maintenance
+
+The Go module path is intentionally kept as
+`github.com/komari-monitor/komari-agent` to minimize divergence and make
+upstream synchronization auditable. Product binaries, services, release
+assets, and update checks use the `komari-disky-agent` name.

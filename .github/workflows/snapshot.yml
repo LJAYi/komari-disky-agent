@@ -7,8 +7,7 @@ on:
       - main
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   REGISTRY: ghcr.io
@@ -93,17 +92,13 @@ jobs:
           CGO_ENABLED: 0
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          BINARY_NAME=komari-agent-${{ matrix.goos }}-${{ matrix.goarch }}
-          if [ "${{ matrix.goos }}" = "windows" ]; then
-            BINARY_NAME=${BINARY_NAME}.exe
-          fi
-          go build -trimpath -ldflags="-X github.com/komari-monitor/komari-agent/update.CurrentVersion=${VERSION}" -o $BINARY_NAME
+          scripts/build-target.sh
 
       - name: Upload binary as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: komari-agent-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: komari-agent-${{ matrix.goos }}-${{ matrix.goarch }}*
+          name: komari-disky-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: komari-disky-agent-${{ matrix.goos }}-${{ matrix.goarch }}*
 
   publish-snapshot-release:
     needs: [prepare, build-and-attach-binaries]
@@ -140,6 +135,7 @@ jobs:
           set -euxo pipefail
           echo "Snapshot version: ${VERSION}"
           ls -alR artifacts
+          (cd artifacts && sha256sum komari-disky-agent-* > SHA256SUMS)
 
           if gh release view "${VERSION}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "Release ${VERSION} already exists, deleting it before recreation..."
@@ -152,7 +148,8 @@ jobs:
             --title "${VERSION}" \
             --notes "Automated snapshot build (${VERSION}) from commit ${{ github.sha }}." \
             --prerelease \
-            artifacts/komari-agent-*
+            artifacts/komari-disky-agent-* \
+            artifacts/SHA256SUMS
 
           gh release list \
             --repo "${{ github.repository }}" \
@@ -203,13 +200,8 @@ jobs:
           CGO_ENABLED: 0
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          LDFLAGS="-X github.com/komari-monitor/komari-agent/update.CurrentVersion=${VERSION}"
-
-          echo "Building for linux/amd64..."
-          GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o komari-agent-linux-amd64
-
-          echo "Building for linux/arm64..."
-          GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o komari-agent-linux-arm64
+          GOARCH=amd64 scripts/build-target.sh
+          GOARCH=arm64 scripts/build-target.sh
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -233,7 +225,7 @@ jobs:
             type=raw,value=snapshot
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
@@ -241,4 +233,5 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           no-cache: true
-          provenance: false
+          provenance: mode=max
+          sbom: true

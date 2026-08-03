@@ -32,20 +32,19 @@ for GOOS in "${OS_LIST[@]}"; do
     echo -e "Building for $GOOS/$GOARCH..."
 
     # 设置输出二进制文件名
-    BINARY_NAME="komari-agent-${GOOS}-${GOARCH}"
+    BINARY_NAME="komari-disky-agent-${GOOS}-${GOARCH}"
     if [ "$GOOS" = "windows" ]; then
       BINARY_NAME="${BINARY_NAME}.exe"
     fi
 
     # 构建二进制文件
-    env GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=0 go build -trimpath -ldflags="-X github.com/komari-monitor/komari-agent/update.CurrentVersion=${VERSION}" -o "./build/$BINARY_NAME"
-
-    if [ $? -ne 0 ]; then
+    if ! env GOOS=$GOOS GOARCH=$GOARCH VERSION=$VERSION OUTPUT="./build/$BINARY_NAME" scripts/build-target.sh; then
       echo -e "${RED}Failed to build for $GOOS/$GOARCH${NC}"
       FAILED_BUILDS+=("$GOOS/$GOARCH")
-    else
-      echo -e "${GREEN}Successfully built $BINARY_NAME${NC}"
+      continue
     fi
+
+    echo -e "${GREEN}Successfully built $BINARY_NAME${NC}"
   done
 done
 

@@ -19,13 +19,13 @@ import (
 )
 
 var (
-	CurrentVersion string = "0.0.1"
-	Repo           string = "komari-monitor/komari-agent"
+	CurrentVersion string = "0.1.0-dev"
+	Repo           string = "LJAYi/komari-disky-agent"
 )
 
 const (
 	snapshotVersionPrefix = "Snapshot-"
-	containerMarkerPath   = "/.komari-agent-container"
+	containerMarkerPath   = "/.komari-disky-agent-container"
 	githubAPIBaseURL      = "https://api.github.com"
 )
 
@@ -84,7 +84,7 @@ func detectBuildTrack(version string) buildTrack {
 }
 
 func expectedAssetName(goos, goarch string) string {
-	name := fmt.Sprintf("komari-agent-%s-%s", goos, goarch)
+	name := fmt.Sprintf("komari-disky-agent-%s-%s", goos, goarch)
 	if goos == "windows" {
 		name += ".exe"
 	}
@@ -168,7 +168,7 @@ func listGitHubReleases(owner, repo string) ([]githubRelease, error) {
 		}
 
 		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "komari-agent")
+		req.Header.Set("User-Agent", "komari-disky-agent")
 		if token := os.Getenv("GITHUB_TOKEN"); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}

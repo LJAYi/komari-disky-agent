@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          base="$(git merge-base HEAD origin/main)"
+          mapfile -t files < <(git diff --name-only "$base" HEAD -- '*.go')
+          if ((${#files[@]})); then
+            test -z "$(gofmt -l "${files[@]}")"
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test deterministic packages
+        run: |
+          go test -race ./extensions/... ./update ./monitoring/... ./protocol/... ./terminal/...
+          go test ./server -run '^Test(Parse|V2|Network|RunTask|BuildTask|Append)'
+
+      - name: Build
+        run: go build -trimpath ./

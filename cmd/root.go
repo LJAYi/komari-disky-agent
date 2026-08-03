@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/komari-monitor/komari-agent/dnsresolver"
+	"github.com/komari-monitor/komari-agent/extensions"
 	"github.com/komari-monitor/komari-agent/monitoring/netstatic"
 	monitoring "github.com/komari-monitor/komari-agent/monitoring/unit"
 	"github.com/komari-monitor/komari-agent/server"
@@ -27,26 +29,12 @@ import (
 var flags = pkg_flags.GlobalConfig
 
 var RootCmd = &cobra.Command{
-	Use:   "komari-agent",
-	Short: "komari agent",
-	Long:  `komari agent`,
+	Use:   "komari-disky-agent",
+	Short: "Komari-compatible agent with extension providers",
+	Long:  `Komari Disky Agent preserves the official agent transport and adds optional extension providers.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		loadFromEnv() // 从环境变量加载配置，覆盖解析
-		if flags.ConfigFile != "" {
-			bytes, err := os.ReadFile(flags.ConfigFile)
-			if err != nil {
-				return fmt.Errorf("failed to read config file: %w", err)
-			}
-			err = json.Unmarshal(bytes, flags)
-			if err != nil {
-				return fmt.Errorf("failed to parse config file: %w", err)
-			}
-		}
-		if flags.ProtocolVersion == 0 {
-			flags.ProtocolVersion = 2
-		}
-		if flags.PreferIPVersion != "" && flags.PreferIPVersion != "4" && flags.PreferIPVersion != "6" {
-			return fmt.Errorf("invalid --prefer-ip-version value %q: expected 4 or 6", flags.PreferIPVersion)
+		if err := loadConfiguration(); err != nil {
+			return err
 		}
 		// 捕获中止信号，优雅退出
 		stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -84,7 +72,7 @@ var RootCmd = &cobra.Command{
 			}
 		}
 
-		log.Println("Komari Agent", update.CurrentVersion)
+		log.Println("Komari Disky Agent", update.CurrentVersion)
 		log.Println("Github Repo:", update.Repo)
 
 		// 设置 DNS 解析行为
@@ -101,6 +89,36 @@ var RootCmd = &cobra.Command{
 			err := handleAutoDiscovery()
 			if err != nil {
 				return fmt.Errorf("auto-discovery failed: %w", err)
+			}
+		}
+		if !flags.DisableExtensions {
+			if err := configureExtensionProviders(); err != nil {
+				return err
+			}
+		}
+
+		if !flags.DisableExtensions && flags.SnapshotURL != "" {
+			timeout := time.Duration(flags.SnapshotTimeout) * time.Second
+			client, err := extensions.NewClient(extensions.ClientConfig{
+				URL: flags.SnapshotURL, Token: flags.Token, Timeout: timeout,
+				MaxRetries: flags.SnapshotMaxRetries,
+			})
+			if err != nil {
+				return fmt.Errorf("configure extension snapshot client: %w", err)
+			}
+			if len(extensions.DefaultRegistry.Providers()) == 0 {
+				log.Println("Extension snapshot client configured; no providers are enabled")
+			} else {
+				manager, err := extensions.NewManager(
+					extensions.DefaultRegistry,
+					client,
+					time.Duration(flags.SnapshotInterval)*time.Second,
+					nil,
+				)
+				if err != nil {
+					return fmt.Errorf("configure extension manager: %w", err)
+				}
+				go manager.Run(stopCtx)
 			}
 		}
 		diskList, err := monitoring.DiskList()
@@ -134,6 +152,26 @@ var RootCmd = &cobra.Command{
 	},
 }
 
+func loadConfiguration() error {
+	loadFromEnv() // 环境变量覆盖命令行参数，配置文件再覆盖环境变量。
+	if flags.ConfigFile != "" {
+		bytes, err := os.ReadFile(flags.ConfigFile)
+		if err != nil {
+			return fmt.Errorf("failed to read config file: %w", err)
+		}
+		if err := json.Unmarshal(bytes, flags); err != nil {
+			return fmt.Errorf("failed to parse config file: %w", err)
+		}
+	}
+	if flags.ProtocolVersion == 0 {
+		flags.ProtocolVersion = 2
+	}
+	if flags.PreferIPVersion != "" && flags.PreferIPVersion != "4" && flags.PreferIPVersion != "6" {
+		return fmt.Errorf("invalid --prefer-ip-version value %q: expected 4 or 6", flags.PreferIPVersion)
+	}
+	return nil
+}
+
 func Execute() {
 	for i, arg := range os.Args {
 		if arg == "-autoUpdate" || arg == "--autoUpdate" {
@@ -156,6 +194,13 @@ func Execute() {
 }
 
 func init() {
+	flags.SnapshotInterval = 30
+	flags.SnapshotTimeout = 10
+	flags.SnapshotMaxRetries = 2
+	flags.DockerEndpoint = "unix:///var/run/docker.sock"
+	flags.DockerInstance = "local"
+	flags.DockerTTLSeconds = 90
+	flags.DockerTimeout = 10
 	RootCmd.PersistentFlags().StringVarP(&flags.Token, "token", "t", "", "API token")
 	//RootCmd.MarkPersistentFlagRequired("token")
 	RootCmd.PersistentFlags().StringVarP(&flags.Endpoint, "endpoint", "e", "", "API endpoint")
@@ -185,6 +230,23 @@ func init() {
 	RootCmd.PersistentFlags().IntVar(&flags.ProtocolVersion, "protocol-version", 2, "Report protocol version (1 or 2)")
 	RootCmd.PersistentFlags().BoolVar(&flags.DisableCompression, "disable-compression", false, "Disable v2 gzip/permessage-deflate compression")
 	RootCmd.PersistentFlags().StringVar(&flags.PreferIPVersion, "prefer-ip-version", "", "Prefer IP version for dashboard connections: 4 or 6")
+	RootCmd.PersistentFlags().BoolVar(&flags.DisableExtensions, "disable-extensions", false, "Disable extension providers and plugin snapshots")
+	RootCmd.PersistentFlags().StringVar(&flags.SnapshotURL, "snapshot-url", "", "Komari Disky Plugin snapshot endpoint (disabled when empty)")
+	RootCmd.PersistentFlags().IntVar(&flags.SnapshotInterval, "snapshot-interval", 30, "Extension snapshot interval in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.SnapshotTimeout, "snapshot-timeout", 10, "Extension snapshot HTTP timeout in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.SnapshotMaxRetries, "snapshot-max-retries", 2, "Extension snapshot retry count")
+	RootCmd.PersistentFlags().BoolVar(&flags.DockerEnabled, "docker", false, "Enable local Docker resource discovery")
+	RootCmd.PersistentFlags().StringVar(&flags.DockerEndpoint, "docker-endpoint", "unix:///var/run/docker.sock", "Docker Engine API endpoint")
+	RootCmd.PersistentFlags().StringVar(&flags.DockerInstance, "docker-instance", "local", "Stable Docker provider instance name")
+	RootCmd.PersistentFlags().BoolVar(&flags.DockerIncludeStopped, "docker-include-stopped", false, "Include stopped Docker containers")
+	RootCmd.PersistentFlags().BoolVar(&flags.DockerRequireLabel, "docker-require-label", false, "Require komari.disky.monitor=true on containers")
+	RootCmd.PersistentFlags().IntVar(&flags.DockerTTLSeconds, "docker-ttl", 90, "Docker snapshot TTL in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.DockerTimeout, "docker-timeout", 10, "Docker Engine API timeout in seconds")
+	RootCmd.PersistentFlags().StringVar(&flags.DockerTLSCAFile, "docker-tls-ca", "", "Docker API CA certificate file")
+	RootCmd.PersistentFlags().StringVar(&flags.DockerTLSCertFile, "docker-tls-cert", "", "Docker API client certificate file")
+	RootCmd.PersistentFlags().StringVar(&flags.DockerTLSKeyFile, "docker-tls-key", "", "Docker API client key file")
+	RootCmd.PersistentFlags().BoolVar(&flags.DockerTLSInsecure, "docker-tls-insecure", false, "Skip Docker API TLS certificate verification")
+	RootCmd.PersistentFlags().BoolVar(&flags.DockerAllowHTTP, "docker-allow-http", false, "Allow an unencrypted remote Docker API endpoint")
 	RootCmd.PersistentFlags().ParseErrorsWhitelist.UnknownFlags = true
 }
 

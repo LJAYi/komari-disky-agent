@@ -1,6 +1,6 @@
 # Workflow Design Notes
 
-This directory contains the GitHub Actions workflows for Komari Agent. Keep this
+This directory contains the GitHub Actions workflows for Komari Disky Agent. Keep this
 document updated when changing release, snapshot, or Docker publishing behavior.
 
 The important design split is:
@@ -14,7 +14,7 @@ The important design split is:
 
 | Workflow | Trigger | Main output | Prerelease handling |
 | --- | --- | --- | --- |
-| `build.yml` | Push to `main` | CI build artifacts for the pushed commit | Not a release workflow |
+| `build.yml` | Push to `main`, pull request, manual | Cross-platform build artifacts | Not a release workflow |
 | `snapshot.yml` | Push to `main`, manual dispatch | One snapshot prerelease plus `ghcr.io/...:snapshot` | Creates prereleases only |
 | `release.yml` | Published GitHub release | Release binary assets | Skips prereleases |
 | `release-docker.yml` | Published GitHub release, manual dispatch | Stable Docker image tags | Skips prerelease release events |
@@ -25,10 +25,10 @@ The important design split is:
 Binary names must remain compatible with the updater, installer scripts, and
 Dockerfile:
 
-- Release and snapshot assets are named `komari-agent-${GOOS}-${GOARCH}`.
+- Release and snapshot assets are named `komari-disky-agent-${GOOS}-${GOARCH}`.
 - Windows assets append `.exe`.
 - The Dockerfile expects prebuilt Linux binaries named
-  `komari-agent-${TARGETOS}-${TARGETARCH}` in the Docker build context.
+  `komari-disky-agent-${TARGETOS}-${TARGETARCH}` in the Docker build context.
 
 The agent version is embedded with:
 
@@ -40,6 +40,12 @@ Do not remove this without changing the agent update and reporting logic. The
 agent uses `update.CurrentVersion` for update checks and reports it as part of
 basic info.
 
+All workflows build through `scripts/build-target.sh`, which requires an
+explicit version and applies `-mod=readonly`, `-trimpath`, `-buildvcs=false`,
+and an empty Go build ID. Release and snapshot jobs also publish SHA-256
+checksums. Workflow-level permissions default to read-only; write permissions
+are granted only to the jobs that attach releases or publish GHCR images.
+
 Prefer `go-version-file: go.mod` for release-producing workflows so Actions uses
 the Go version declared by the project.
 
@@ -49,7 +55,7 @@ Purpose: quick build validation on `main`.
 
 Trigger:
 
-- Runs on every push to `main`.
+- Runs on pushes to `main`, pull requests, and manual dispatch.
 - A single `git push` containing multiple commits creates one workflow run for
   the pushed ref tip. Multiple separate pushes can create multiple runs.
 
@@ -101,7 +107,7 @@ Binary release job:
 - Builds the same OS/architecture matrix as the normal release workflow.
 - Uploads all binaries as workflow artifacts.
 - Creates a GitHub release with `--prerelease`.
-- Uploads all `komari-agent-*` artifacts to that prerelease.
+- Uploads all `komari-disky-agent-*` artifacts to that prerelease.
 
 Snapshot retention:
 
@@ -143,7 +149,7 @@ Container-based updates and binary self-updates are different mechanisms:
 - The agent's own self-update logic updates the binary inside the running
   container filesystem. That does not update the Docker image. If the container
   is recreated, the image contents win again.
-- The Dockerfile creates `/.komari-agent-container`. Snapshot-aware auto-update
+- The Dockerfile creates `/.komari-disky-agent-container`. Snapshot-aware auto-update
   uses that marker to skip binary self-update in containers and leave updates to
   image refresh tooling.
 
@@ -240,7 +246,7 @@ Snapshot auto-update behavior:
   asset name.
 - Snapshot agents update only to another snapshot prerelease.
 - Snapshot agents running in Docker skip binary self-update when
-  `/.komari-agent-container` exists.
+  `/.komari-disky-agent-container` exists.
 
 The Docker image tag is not used as the binary version source. The Docker tag is
 always `snapshot` by design. Snapshot binary update decisions use the embedded
@@ -249,7 +255,7 @@ metadata instead.
 
 Container guidance for future update changes:
 
-- A binary running in Docker can potentially replace `/app/komari-agent`, but
+- A binary running in Docker can potentially replace `/app/komari-disky-agent`, but
   that only changes the container's writable layer.
 - After self-update, the current code exits with status `42`; the container needs
   a restart policy or external supervisor to come back.

@@ -36,7 +36,7 @@ log_config() {
 }
 
 # Default values
-service_name="komari-agent"
+service_name="komari-disky-agent"
 target_dir="/opt/komari"
 github_proxy=""
 install_version="" # New parameter for specifying version
@@ -118,7 +118,7 @@ if [ "$EUID" -ne 0 ] && [ "$install_dir_specified" = false ]; then
     esac
 fi
 
-komari_agent_path="${target_dir}/agent"
+komari_agent_path="${target_dir}/komari-disky-agent"
 
 # User services are the only service type a non-root Linux installation can manage.
 if [ "$EUID" -ne 0 ] && [ "$os_name" = "linux" ]; then
@@ -132,7 +132,7 @@ if [ "$EUID" -ne 0 ] && [ "$os_name" = "linux" ]; then
 fi
 
 echo -e "${WHITE}===========================================${NC}"
-echo -e "${WHITE}    Komari Agent Installation Script     ${NC}"
+echo -e "${WHITE}    Komari Disky Agent Installation Script     ${NC}"
 echo -e "${WHITE}===========================================${NC}"
 echo ""
 log_config "Installation configuration:"
@@ -316,7 +316,7 @@ else
 fi
 
 # Construct download URL
-file_name="komari-agent-${os_name}-${arch}"
+file_name="komari-disky-agent-${os_name}-${arch}"
 if [ "$version_to_install" = "latest" ]; then
     download_path="latest/download"
 else
@@ -325,10 +325,10 @@ fi
 
 if [ -n "$github_proxy" ]; then
     # Use proxy for GitHub releases
-    download_url="${github_proxy}/https://github.com/komari-monitor/komari-agent/releases/${download_path}/${file_name}"
+    download_url="${github_proxy}/https://github.com/LJAYi/komari-disky-agent/releases/${download_path}/${file_name}"
 else
     # Direct access to GitHub releases
-    download_url="https://github.com/komari-monitor/komari-agent/releases/${download_path}/${file_name}"
+    download_url="https://github.com/LJAYi/komari-disky-agent/releases/${download_path}/${file_name}"
 fi
 
 log_step "Creating installation directory: ${GREEN}$target_dir${NC}"
@@ -355,7 +355,7 @@ chmod +x "$komari_agent_path"
 if [ "$EUID" -eq 0 ] && [ "$service_user" != "root" ]; then
     chown "$service_user" "$komari_agent_path"
 fi
-log_success "Komari-agent installed to ${GREEN}$komari_agent_path${NC}"
+log_success "Komari Disky Agent installed to ${GREEN}$komari_agent_path${NC}"
 
 # Detect init system and configure service
 log_step "Configuring system service..."
@@ -461,7 +461,7 @@ if [ "$init_system" = "nixos" ]; then
     log_info "Please add the following to your NixOS configuration:"
     echo ""
     echo -e "${CYAN}systemd.services.${service_name} = {${NC}"
-    echo -e "${CYAN}  description = \"Komari Agent Service\";${NC}"
+    echo -e "${CYAN}  description = \"Komari Disky Agent Service\";${NC}"
     echo -e "${CYAN}  after = [ \"network.target\" ];${NC}"
     echo -e "${CYAN}  wantedBy = [ \"multi-user.target\" ];${NC}"
     echo -e "${CYAN}  serviceConfig = {${NC}"
@@ -482,7 +482,7 @@ elif [ "$init_system" = "openrc" ]; then
     cat > "$service_file" << EOF
 #!/sbin/openrc-run
 
-name="Komari Agent Service"
+name="Komari Disky Agent Service"
 description="Komari monitoring agent"
 command="${komari_agent_path}"
 command_args="${komari_args}"
@@ -510,7 +510,7 @@ elif [ "$init_system" = "systemd-user" ]; then
     mkdir -p "$service_dir"
     cat > "$service_file" << EOF
 [Unit]
-Description=Komari Agent Service
+Description=Komari Disky Agent Service
 After=network.target
 
 [Service]
@@ -531,7 +531,7 @@ elif [ "$init_system" = "systemd" ]; then
     service_file="/etc/systemd/system/${service_name}.service"
     cat > "$service_file" << EOF
 [Unit]
-Description=Komari Agent Service
+Description=Komari Disky Agent Service
 After=network.target
 
 [Service]
@@ -671,7 +671,7 @@ elif [ "$init_system" = "upstart" ]; then
     service_file="/etc/init/${service_name}.conf"
     cat > "$service_file" << EOF
 # KOMARI Agent
-description "Komari Agent Service"
+description "Komari Disky Agent Service"
 
 chdir ${target_dir}
 start on filesystem or runlevel [2345]

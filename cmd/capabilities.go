@@ -13,6 +13,14 @@ var capabilitiesCmd = &cobra.Command{
 	Short: "Print agent and extension provider capabilities",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := loadConfiguration(); err != nil {
+			return err
+		}
+		if !flags.DisableExtensions {
+			if err := configureExtensionProviders(); err != nil {
+				return err
+			}
+		}
 		payload, err := json.MarshalIndent(extensions.Manifest(extensions.DefaultRegistry), "", "  ")
 		if err != nil {
 			return err

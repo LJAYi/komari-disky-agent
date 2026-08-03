@@ -35,7 +35,7 @@ jobs:
 
       - name: Test deterministic packages
         run: |
-          go test -race ./extensions ./update ./monitoring/... ./protocol/... ./terminal/...
+          go test -race ./extensions/... ./update ./monitoring/... ./protocol/... ./terminal/...
           go test ./server -run '^Test(Parse|V2|Network|RunTask|BuildTask|Append)'
 
       - name: Build

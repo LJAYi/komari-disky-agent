@@ -1,6 +1,6 @@
 # Workflow Design Notes
 
-This directory contains the GitHub Actions workflows for Komari Agent. Keep this
+This directory contains the GitHub Actions workflows for Komari Disky Agent. Keep this
 document updated when changing release, snapshot, or Docker publishing behavior.
 
 The important design split is:
@@ -14,7 +14,7 @@ The important design split is:
 
 | Workflow | Trigger | Main output | Prerelease handling |
 | --- | --- | --- | --- |
-| `build.yml` | Push to `main` | CI build artifacts for the pushed commit | Not a release workflow |
+| `build.yml` | Push to `main`, pull request, manual | Cross-platform build artifacts | Not a release workflow |
 | `snapshot.yml` | Push to `main`, manual dispatch | One snapshot prerelease plus `ghcr.io/...:snapshot` | Creates prereleases only |
 | `release.yml` | Published GitHub release | Release binary assets | Skips prereleases |
 | `release-docker.yml` | Published GitHub release, manual dispatch | Stable Docker image tags | Skips prerelease release events |
@@ -40,6 +40,12 @@ Do not remove this without changing the agent update and reporting logic. The
 agent uses `update.CurrentVersion` for update checks and reports it as part of
 basic info.
 
+All workflows build through `scripts/build-target.sh`, which requires an
+explicit version and applies `-mod=readonly`, `-trimpath`, `-buildvcs=false`,
+and an empty Go build ID. Release and snapshot jobs also publish SHA-256
+checksums. Workflow-level permissions default to read-only; write permissions
+are granted only to the jobs that attach releases or publish GHCR images.
+
 Prefer `go-version-file: go.mod` for release-producing workflows so Actions uses
 the Go version declared by the project.
 
@@ -49,7 +55,7 @@ Purpose: quick build validation on `main`.
 
 Trigger:
 
-- Runs on every push to `main`.
+- Runs on pushes to `main`, pull requests, and manual dispatch.
 - A single `git push` containing multiple commits creates one workflow run for
   the pushed ref tip. Multiple separate pushes can create multiple runs.
 

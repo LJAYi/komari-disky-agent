@@ -21,8 +21,7 @@ The upstream project and this fork are distributed under the MIT License; see
   source Client from the authenticated Agent token.
 
 The first development stage contains the provider contract, capability
-manifest, and snapshot transport. It intentionally enables no business
-providers yet.
+manifest, snapshot transport, and an opt-in Docker Provider.
 
 ## Basic usage
 
@@ -60,6 +59,40 @@ disabled with `--disable-extensions` or `DISKY_DISABLE_EXTENSIONS=true`.
 Run `komari-disky-agent capabilities` to inspect the standard Agent and
 enabled provider capabilities.
 
+## Docker Provider
+
+Docker discovery is disabled by default. Enable it together with the Plugin
+snapshot endpoint:
+
+```bash
+./komari-disky-agent \
+  --endpoint "https://example.com" \
+  --token "your-token" \
+  --snapshot-url "https://example.com/api/disky/v1/snapshots" \
+  --docker
+```
+
+The default endpoint is `unix:///var/run/docker.sock`. The Provider reports
+Docker Engine, containers, Compose projects/services, and Swarm
+nodes/services/tasks as full resource snapshots. It does not collect host CPU,
+memory, disk, or network metrics; the standard Agent remains authoritative for
+those values.
+
+All containers are included by default except those labeled
+`komari.disky.monitor=false`. Use `--docker-require-label` to require
+`komari.disky.monitor=true`. Stopped containers require
+`--docker-include-stopped`.
+
+Arbitrary Docker labels are not uploaded because they may contain private
+configuration. Compose/Swarm identity labels are retained. To export a custom
+label, use `komari.disky.label.<name>=<value>`; the snapshot exposes it as
+`<name>`.
+
+For a remote Engine, prefer an authenticated `https://` endpoint with
+`--docker-tls-ca`, `--docker-tls-cert`, and `--docker-tls-key`. Plain `http://`
+or `tcp://` endpoints are rejected unless `--docker-allow-http` is explicitly
+set.
+
 ## Configuration compatibility
 
 The upstream `AGENT_*` environment variables and JSON fields are retained.
@@ -72,6 +105,10 @@ Extension-specific settings use `DISKY_*` variables:
 | `snapshot_interval` | `DISKY_SNAPSHOT_INTERVAL` | `--snapshot-interval` |
 | `snapshot_timeout` | `DISKY_SNAPSHOT_TIMEOUT` | `--snapshot-timeout` |
 | `snapshot_max_retries` | `DISKY_SNAPSHOT_MAX_RETRIES` | `--snapshot-max-retries` |
+
+Docker settings follow the same naming pattern, for example
+`docker_endpoint` / `DISKY_DOCKER_ENDPOINT` / `--docker-endpoint`. Run
+`komari-disky-agent --help` for the complete list.
 
 Snapshot schema v1 is sent as plain JSON. Compression can be introduced by a
 later schema version after both Agent and Plugin negotiate it explicitly.

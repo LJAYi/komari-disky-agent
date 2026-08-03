@@ -17,6 +17,7 @@ type Manager struct {
 	client       SnapshotPoster
 	interval     time.Duration
 	sequences    map[string]uint64
+	pending      map[string]Snapshot
 	generationID string
 	logger       *log.Logger
 }
@@ -40,7 +41,8 @@ func NewManager(registry *Registry, client SnapshotPoster, interval time.Duratio
 	}
 	return &Manager{
 		registry: registry, client: client, interval: interval,
-		sequences: make(map[string]uint64), generationID: generationID, logger: logger,
+		sequences: make(map[string]uint64), pending: make(map[string]Snapshot),
+		generationID: generationID, logger: logger,
 	}, nil
 }
 
@@ -62,6 +64,15 @@ func (m *Manager) collect(ctx context.Context) {
 	for _, provider := range m.registry.Providers() {
 		descriptor := normalizeDescriptor(provider.Descriptor())
 		key := providerKey(descriptor)
+		if snapshot, ok := m.pending[key]; ok {
+			if err := m.client.Post(ctx, snapshot); err != nil {
+				m.logger.Printf("[extensions] snapshot %s/%s failed: %v", descriptor.Name, descriptor.Instance, err)
+				continue
+			}
+			m.sequences[key] = snapshot.Sequence
+			delete(m.pending, key)
+			continue
+		}
 		payload, err := provider.Collect(ctx)
 		if err != nil {
 			m.logger.Printf("[extensions] provider %s/%s failed: %v", descriptor.Name, descriptor.Instance, err)
@@ -92,9 +103,11 @@ func (m *Manager) collect(ctx context.Context) {
 			Resources:     payload.Resources,
 			Relationships: payload.Relationships,
 		}
-		m.sequences[key] = snapshot.Sequence
 		if err := m.client.Post(ctx, snapshot); err != nil {
+			m.pending[key] = snapshot
 			m.logger.Printf("[extensions] snapshot %s/%s failed: %v", descriptor.Name, descriptor.Instance, err)
+			continue
 		}
+		m.sequences[key] = snapshot.Sequence
 	}
 }

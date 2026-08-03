@@ -14,6 +14,20 @@ type recordingPoster struct {
 	snapshots []Snapshot
 }
 
+type flakyPoster struct {
+	recordingPoster
+	failures int
+}
+
+func (p *flakyPoster) Post(ctx context.Context, snapshot Snapshot) error {
+	p.recordingPoster.Post(ctx, snapshot)
+	if p.failures > 0 {
+		p.failures--
+		return errors.New("fixture post failed")
+	}
+	return nil
+}
+
 type failingProvider struct{ descriptor Descriptor }
 
 func (p failingProvider) Descriptor() Descriptor { return p.descriptor }
@@ -98,5 +112,32 @@ func TestManagerSequenceIsPerScopeAndEmptySnapshotClears(t *testing.T) {
 		if snapshot.Resources == nil || snapshot.Relationships == nil || len(snapshot.Resources) != 0 || snapshot.Mode != SnapshotModeFull {
 			t.Fatalf("empty full snapshot must be posted as a clear: %+v", snapshot)
 		}
+	}
+}
+
+func TestManagerRetriesIdenticalPendingSnapshotBeforeAdvancing(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(fixtureProvider{
+		descriptor: Descriptor{Name: "fixture", Instance: "local", TTLSeconds: 60},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	poster := &flakyPoster{failures: 1}
+	manager, err := NewManager(registry, poster, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.collect(context.Background())
+	manager.collect(context.Background())
+	manager.collect(context.Background())
+	if len(poster.snapshots) != 3 {
+		t.Fatalf("snapshots = %d", len(poster.snapshots))
+	}
+	first, retry, next := poster.snapshots[0], poster.snapshots[1], poster.snapshots[2]
+	if first.Sequence != 1 || retry.Sequence != 1 || first.SnapshotID != retry.SnapshotID {
+		t.Fatalf("failed snapshot was not retried identically: first=%+v retry=%+v", first, retry)
+	}
+	if next.Sequence != 2 || next.SnapshotID == retry.SnapshotID {
+		t.Fatalf("sequence did not advance after acceptance: retry=%+v next=%+v", retry, next)
 	}
 }

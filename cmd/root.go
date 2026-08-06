@@ -269,9 +269,27 @@ func init() {
 	RootCmd.PersistentFlags().BoolVar(&flags.WSLEnabled, "wsl", false, "Enable Windows WSL distribution discovery")
 	RootCmd.PersistentFlags().StringVar(&flags.WSLInstance, "wsl-instance", "local", "Stable WSL provider instance name")
 	RootCmd.PersistentFlags().IntVar(&flags.WSLTTLSeconds, "wsl-ttl", 90, "WSL snapshot TTL in seconds")
+	RootCmd.PersistentFlags().BoolVar(&flags.WSLSSHEnabled, "wsl-ssh", false, "Enable Windows WSL discovery over SSH")
+	RootCmd.PersistentFlags().StringVar(&flags.WSLSSHInstance, "wsl-ssh-instance", "remote", "Stable Windows WSL SSH provider instance name")
+	RootCmd.PersistentFlags().StringVar(&flags.WSLSSHAddress, "wsl-ssh-address", "", "Windows SSH address in host:port form")
+	RootCmd.PersistentFlags().StringVar(&flags.WSLSSHUser, "wsl-ssh-user", "", "Windows SSH user that owns the WSL registrations")
+	RootCmd.PersistentFlags().StringVar(&flags.WSLSSHPrivateKeyPath, "wsl-ssh-private-key", "", "Windows SSH private key path")
+	RootCmd.PersistentFlags().StringVar(&flags.WSLSSHHostKey, "wsl-ssh-host-key", "", "Expected Windows SSH SHA256 host key fingerprint")
+	RootCmd.PersistentFlags().BoolVar(&flags.WSLSSHInsecureHostKey, "wsl-ssh-insecure-host-key", false, "Disable Windows SSH host key verification")
+	RootCmd.PersistentFlags().IntVar(&flags.WSLSSHTimeout, "wsl-ssh-timeout", 10, "Windows WSL SSH timeout in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.WSLSSHTTLSeconds, "wsl-ssh-ttl", 90, "Windows WSL SSH snapshot TTL in seconds")
 	RootCmd.PersistentFlags().BoolVar(&flags.SlurmEnabled, "slurm", false, "Enable local Slurm resource discovery")
 	RootCmd.PersistentFlags().StringVar(&flags.SlurmInstance, "slurm-instance", "local", "Stable Slurm provider instance name")
 	RootCmd.PersistentFlags().IntVar(&flags.SlurmTTLSeconds, "slurm-ttl", 90, "Slurm snapshot TTL in seconds")
+	RootCmd.PersistentFlags().BoolVar(&flags.SlurmSSHEnabled, "slurm-ssh", false, "Enable Slurm discovery over SSH")
+	RootCmd.PersistentFlags().StringVar(&flags.SlurmSSHInstance, "slurm-ssh-instance", "remote", "Stable Slurm SSH provider instance name")
+	RootCmd.PersistentFlags().StringVar(&flags.SlurmSSHAddress, "slurm-ssh-address", "", "Slurm SSH address in host:port form")
+	RootCmd.PersistentFlags().StringVar(&flags.SlurmSSHUser, "slurm-ssh-user", "", "Slurm SSH user")
+	RootCmd.PersistentFlags().StringVar(&flags.SlurmSSHPrivateKeyPath, "slurm-ssh-private-key", "", "Slurm SSH private key path")
+	RootCmd.PersistentFlags().StringVar(&flags.SlurmSSHHostKey, "slurm-ssh-host-key", "", "Expected Slurm SSH SHA256 host key fingerprint")
+	RootCmd.PersistentFlags().BoolVar(&flags.SlurmSSHInsecureHostKey, "slurm-ssh-insecure-host-key", false, "Disable Slurm SSH host key verification")
+	RootCmd.PersistentFlags().IntVar(&flags.SlurmSSHTimeout, "slurm-ssh-timeout", 10, "Slurm SSH timeout in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.SlurmSSHTTLSeconds, "slurm-ssh-ttl", 90, "Slurm SSH snapshot TTL in seconds")
 	RootCmd.PersistentFlags().ParseErrorsWhitelist.UnknownFlags = true
 }
 
@@ -310,6 +328,11 @@ func loadFromEnv() {
 		case reflect.Float64:
 			if floatVal, err := strconv.ParseFloat(envValue, 64); err == nil {
 				field.SetFloat(floatVal)
+			}
+		case reflect.Map:
+			var values map[string]string
+			if err := json.Unmarshal([]byte(envValue), &values); err == nil {
+				field.Set(reflect.ValueOf(values))
 			}
 		}
 	}

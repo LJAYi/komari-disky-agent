@@ -44,3 +44,34 @@ func TestRejectsInvalidOutput(t *testing.T) {
 		t.Fatal("expected decode error")
 	}
 }
+
+func TestRejectsIncompleteParentReference(t *testing.T) {
+	if _, err := New(Config{ParentResourceID: "proxmox.qemu:42"}); err == nil {
+		t.Fatal("expected incomplete parent reference error")
+	}
+}
+
+func TestCollectAppliesAliasAndParentReference(t *testing.T) {
+	provider, err := New(Config{
+		Runner:         fixtureRunner{output: `[{"guid":"ABC","name":"Ubuntu","version":2,"running":true}]`},
+		Names:          map[string]string{"Ubuntu": "linux-workspace"},
+		ParentProvider: "proxmox", ParentInstance: "site-a", ParentResourceID: "proxmox.qemu:42",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := provider.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := payload.Resources[0]
+	if resource.Name != "linux-workspace" {
+		t.Fatalf("name = %q", resource.Name)
+	}
+	if string(resource.Attributes["distribution_name"]) != `"Ubuntu"` {
+		t.Fatalf("distribution_name = %s", resource.Attributes["distribution_name"])
+	}
+	if string(resource.Attributes["parent_resource_id"]) != `"proxmox.qemu:42"` {
+		t.Fatalf("parent_resource_id = %s", resource.Attributes["parent_resource_id"])
+	}
+}

@@ -6,6 +6,7 @@ package slurm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -25,9 +26,12 @@ func (commandRunner) Run(ctx context.Context, name string, args ...string) ([]by
 }
 
 type Config struct {
-	Instance   string
-	TTLSeconds uint32
-	Runner     Runner
+	Instance         string
+	TTLSeconds       uint32
+	Runner           Runner
+	ParentProvider   string
+	ParentInstance   string
+	ParentResourceID string
 }
 type Provider struct {
 	config Config
@@ -35,6 +39,15 @@ type Provider struct {
 }
 
 func New(config Config) (*Provider, error) {
+	parentFields := 0
+	for _, value := range []string{config.ParentProvider, config.ParentInstance, config.ParentResourceID} {
+		if strings.TrimSpace(value) != "" {
+			parentFields++
+		}
+	}
+	if parentFields != 0 && parentFields != 3 {
+		return nil, fmt.Errorf("Slurm parent_provider, parent_instance, and parent_resource_id must be configured together")
+	}
 	if config.Instance == "" {
 		config.Instance = "local"
 	}
@@ -58,7 +71,8 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	relationships := []extensions.Relationship{}
 	sinfo, err := p.runner.Run(ctx, "sinfo", "--noheader", "-o", "%P|%a|%D|%T|%C|%G")
 	if err != nil || strings.TrimSpace(string(sinfo)) == "" {
-		resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "unavailable"})
+		resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "unavailable",
+			Attributes: p.clusterAttributes(nil)})
 		return extensions.Payload{Resources: resources, Relationships: relationships}, nil
 	}
 	for _, line := range lines(sinfo) {
@@ -105,12 +119,24 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	controllerUp := p.serviceActive(ctx, "slurmctld")
 	nodeDaemonUp := p.serviceActive(ctx, "slurmd")
 	resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "active",
-		Attributes: rawMap(map[string]any{"controller_up": controllerUp, "node_daemon_up": nodeDaemonUp}), Metrics: map[string]float64{
+		Attributes: p.clusterAttributes(map[string]any{"controller_up": controllerUp, "node_daemon_up": nodeDaemonUp}), Metrics: map[string]float64{
 			"jobs.running": float64(jobsRunning), "jobs.pending": float64(jobsPending), "jobs.other": float64(jobsOther),
 			"gpus.configured": float64(configured), "gpus.allocated": float64(allocated)}})
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 	sort.Slice(relationships, func(i, j int) bool { return relationships[i].Target < relationships[j].Target })
 	return extensions.Payload{Resources: resources, Relationships: relationships}, nil
+}
+
+func (p *Provider) clusterAttributes(values map[string]any) map[string]json.RawMessage {
+	if values == nil {
+		values = make(map[string]any)
+	}
+	if p.config.ParentResourceID != "" {
+		values["parent_resource_id"] = p.config.ParentResourceID
+		values["parent_provider"] = p.config.ParentProvider
+		values["parent_provider_instance"] = p.config.ParentInstance
+	}
+	return rawMap(values)
 }
 
 var configuredGPU = regexp.MustCompile(`CfgTRES=.*?gres/gpu=(\d+)`)

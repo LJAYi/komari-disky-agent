@@ -122,6 +122,76 @@ Enable `--slurm` on a Linux Agent with access to `sinfo`, `squeue`, and
 GPU allocation. Host and GPU device metrics continue through the normal Agent
 protocol.
 
+## Site collector mode
+
+A Disky Agent installed on a PVE host can collect the site without installing
+another Agent in every guest. Proxmox discovery stays local, while the focused
+SSH Providers only discover WSL distributions or Slurm resources on selected
+guests:
+
+```text
+PVE host / komari-disky-agent
+├── local Proxmox API → nodes, QEMU guests, and LXC guests
+├── Windows SSH → WSL registry and running state
+└── Linux SSH → Slurm partitions, jobs, and GPU allocation
+```
+
+These SSH Providers do not collect generic remote host CPU, memory, disk,
+network, or GPU device metrics. Agentless guests keep the PVE view; a guest may
+run its own Agent only when operating-system-level host metrics are needed.
+
+Example PVE plus remote WSL configuration:
+
+```json
+{
+  "proxmox_enabled": true,
+  "proxmox_instance": "site-a",
+  "wsl_ssh_enabled": true,
+  "wsl_ssh_instance": "windows-guest",
+  "wsl_ssh_address": "192.0.2.17:22",
+  "wsl_ssh_user": "windows-user",
+  "wsl_ssh_private_key_path": "/etc/komari-disky-agent/keys/windows",
+  "wsl_ssh_host_key": "SHA256:replace-with-pinned-fingerprint",
+  "wsl_ssh_names": {"Ubuntu": "linux-workspace"},
+  "wsl_ssh_parent_provider": "proxmox",
+  "wsl_ssh_parent_instance": "site-a",
+  "wsl_ssh_parent_resource_id": "proxmox.qemu:42"
+}
+```
+
+The SSH user must be the Windows user that owns the WSL registrations. The
+Provider only reads that user's registry and `wsl.exe --list --running`; it
+never invokes or starts a distribution.
+
+Example PVE plus remote Slurm configuration:
+
+```json
+{
+  "proxmox_enabled": true,
+  "proxmox_instance": "site-b",
+  "slurm_ssh_enabled": true,
+  "slurm_ssh_instance": "compute-guest",
+  "slurm_ssh_address": "192.0.2.25:22",
+  "slurm_ssh_user": "slurm-reader",
+  "slurm_ssh_private_key_path": "/etc/komari-disky-agent/keys/slurm",
+  "slurm_ssh_host_key": "SHA256:replace-with-pinned-fingerprint",
+  "slurm_ssh_parent_provider": "proxmox",
+  "slurm_ssh_parent_instance": "site-b",
+  "slurm_ssh_parent_resource_id": "proxmox.qemu:43"
+}
+```
+
+Remote Slurm execution is restricted to the exact `sinfo`, `squeue`,
+`scontrol`, and Slurm service-state commands used by the Provider. SSH host-key
+pinning is required by default; the insecure override is intended only for
+temporary diagnostics.
+
+Keep passwords and private-key passphrases out of command-line arguments. Put
+them in a root-readable JSON configuration file or protected environment
+variables (`DISKY_WSL_SSH_PASSWORD`, `DISKY_WSL_SSH_KEY_PASSPHRASE`,
+`DISKY_SLURM_SSH_PASSWORD`, and `DISKY_SLURM_SSH_KEY_PASSPHRASE`). Prefer
+dedicated read-only SSH keys whenever possible.
+
 ## Configuration compatibility
 
 The upstream `AGENT_*` environment variables and JSON fields are retained.

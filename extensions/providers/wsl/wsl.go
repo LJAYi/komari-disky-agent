@@ -18,9 +18,13 @@ type Runner interface {
 }
 
 type Config struct {
-	Instance   string
-	TTLSeconds uint32
-	Runner     Runner
+	Instance         string
+	TTLSeconds       uint32
+	Runner           Runner
+	Names            map[string]string
+	ParentProvider   string
+	ParentInstance   string
+	ParentResourceID string
 }
 
 type Provider struct {
@@ -29,6 +33,15 @@ type Provider struct {
 }
 
 func New(config Config) (*Provider, error) {
+	parentFields := 0
+	for _, value := range []string{config.ParentProvider, config.ParentInstance, config.ParentResourceID} {
+		if strings.TrimSpace(value) != "" {
+			parentFields++
+		}
+	}
+	if parentFields != 0 && parentFields != 3 {
+		return nil, fmt.Errorf("WSL parent_provider, parent_instance, and parent_resource_id must be configured together")
+	}
 	if config.Instance == "" {
 		config.Instance = "local"
 	}
@@ -73,12 +86,25 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 		if guid == "" || strings.TrimSpace(distro.Name) == "" {
 			continue
 		}
+		name := distro.Name
+		if alias := strings.TrimSpace(p.config.Names[distro.Name]); alias != "" {
+			name = alias
+		}
 		status := "stopped"
 		if distro.Running {
 			status = "running"
 		}
-		resources = append(resources, extensions.Resource{ID: "windows.wsl:" + guid, Type: "windows.wsl", Name: distro.Name, Status: status,
-			Attributes: rawMap(map[string]any{"distribution_guid": guid, "wsl_version": distro.Version, "default_uid": distro.DefaultUID})})
+		attributes := map[string]any{
+			"distribution_guid": guid, "distribution_name": distro.Name,
+			"wsl_version": distro.Version, "default_uid": distro.DefaultUID,
+		}
+		if p.config.ParentResourceID != "" {
+			attributes["parent_resource_id"] = p.config.ParentResourceID
+			attributes["parent_provider"] = p.config.ParentProvider
+			attributes["parent_provider_instance"] = p.config.ParentInstance
+		}
+		resources = append(resources, extensions.Resource{ID: "windows.wsl:" + guid, Type: "windows.wsl", Name: name, Status: status,
+			Attributes: rawMap(attributes)})
 	}
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 	return extensions.Payload{Resources: resources, Relationships: []extensions.Relationship{}}, nil

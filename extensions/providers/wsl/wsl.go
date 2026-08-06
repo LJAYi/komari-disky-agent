@@ -1,0 +1,94 @@
+// Package wsl discovers Windows Subsystem for Linux distributions registered
+// to the Windows user running the Agent. Stopped distributions are never
+// started by discovery.
+package wsl
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/komari-monitor/komari-agent/extensions"
+)
+
+type Runner interface {
+	Run(context.Context) ([]byte, error)
+}
+
+type Config struct {
+	Instance   string
+	TTLSeconds uint32
+	Runner     Runner
+}
+
+type Provider struct {
+	config Config
+	runner Runner
+}
+
+func New(config Config) (*Provider, error) {
+	if config.Instance == "" {
+		config.Instance = "local"
+	}
+	if config.TTLSeconds == 0 {
+		config.TTLSeconds = 90
+	}
+	runner := config.Runner
+	if runner == nil {
+		runner = platformRunner()
+	}
+	if runner == nil {
+		return nil, fmt.Errorf("WSL discovery is available only on Windows")
+	}
+	return &Provider{config: config, runner: runner}, nil
+}
+
+func (p *Provider) Descriptor() extensions.Descriptor {
+	return extensions.Descriptor{Name: "windows_wsl", Instance: p.config.Instance, TTLSeconds: p.config.TTLSeconds,
+		Capabilities: []string{"windows.wsl", "windows.wsl.discovery"}}
+}
+
+type distribution struct {
+	GUID       string `json:"guid"`
+	Name       string `json:"name"`
+	Version    int    `json:"version"`
+	DefaultUID uint32 `json:"default_uid"`
+	Running    bool   `json:"running"`
+}
+
+func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
+	output, err := p.runner.Run(ctx)
+	if err != nil {
+		return extensions.Payload{}, fmt.Errorf("discover WSL distributions: %w", err)
+	}
+	var distributions []distribution
+	if err := json.Unmarshal(output, &distributions); err != nil {
+		return extensions.Payload{}, fmt.Errorf("decode WSL discovery output: %w", err)
+	}
+	resources := make([]extensions.Resource, 0, len(distributions))
+	for _, distro := range distributions {
+		guid := strings.ToLower(strings.Trim(strings.TrimSpace(distro.GUID), "{}"))
+		if guid == "" || strings.TrimSpace(distro.Name) == "" {
+			continue
+		}
+		status := "stopped"
+		if distro.Running {
+			status = "running"
+		}
+		resources = append(resources, extensions.Resource{ID: "windows.wsl:" + guid, Type: "windows.wsl", Name: distro.Name, Status: status,
+			Attributes: rawMap(map[string]any{"distribution_guid": guid, "wsl_version": distro.Version, "default_uid": distro.DefaultUID})})
+	}
+	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
+	return extensions.Payload{Resources: resources, Relationships: []extensions.Relationship{}}, nil
+}
+
+func rawMap(values map[string]any) map[string]json.RawMessage {
+	result := make(map[string]json.RawMessage, len(values))
+	for key, value := range values {
+		encoded, _ := json.Marshal(value)
+		result[key] = encoded
+	}
+	return result
+}

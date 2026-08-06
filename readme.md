@@ -20,8 +20,8 @@ The upstream project and this fork are distributed under the MIT License; see
 - A snapshot never declares its own Client UUID. The plugin must derive the
   source Client from the authenticated Agent token.
 
-The first development stage contains the provider contract, capability
-manifest, snapshot transport, and an opt-in Docker Provider.
+The extension runtime currently includes opt-in Docker, Proxmox, Windows WSL,
+and Slurm Providers.
 
 ## Basic usage
 
@@ -92,6 +92,35 @@ For a remote Engine, prefer an authenticated `https://` endpoint with
 `--docker-tls-ca`, `--docker-tls-cert`, and `--docker-tls-key`. Plain `http://`
 or `tcp://` endpoints are rejected unless `--docker-allow-http` is explicitly
 set.
+
+## Proxmox Provider
+
+Run the Agent on the PVE host and provide a read-only API token:
+
+```bash
+./komari-disky-agent ... --proxmox \
+  --proxmox-token-id 'monitor@pve!disky' \
+  --proxmox-token-secret 'secret' \
+  --proxmox-tls-insecure
+```
+
+The Provider discovers PVE nodes, QEMU guests, LXC guests, host relationships,
+and QEMU OS details when QGA responds. The normal Agent report remains the
+authoritative source for the PVE host itself.
+
+## Windows WSL Provider
+
+Enable `--wsl` on the Windows Agent. Discovery reads the current user's WSL
+registry and running-distribution list. Stable resource identity uses the WSL
+registration GUID, and discovery never starts a stopped distribution. The
+Windows service must run as the user who owns the WSL registrations.
+
+## Slurm Provider
+
+Enable `--slurm` on a Linux Agent with access to `sinfo`, `squeue`, and
+`scontrol`. It reports clusters, partitions, jobs, service state, and aggregate
+GPU allocation. Host and GPU device metrics continue through the normal Agent
+protocol.
 
 ## Configuration compatibility
 

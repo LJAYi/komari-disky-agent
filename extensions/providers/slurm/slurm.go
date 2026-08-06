@@ -1,0 +1,156 @@
+// Package slurm discovers local Slurm partitions, jobs, and GPU allocation.
+// It intentionally leaves host and GPU device metrics to Komari's standard
+// Agent collectors.
+package slurm
+
+import (
+	"context"
+	"encoding/json"
+	"os/exec"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/komari-monitor/komari-agent/extensions"
+)
+
+type Runner interface {
+	Run(context.Context, string, ...string) ([]byte, error)
+}
+type commandRunner struct{}
+
+func (commandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).Output()
+}
+
+type Config struct {
+	Instance   string
+	TTLSeconds uint32
+	Runner     Runner
+}
+type Provider struct {
+	config Config
+	runner Runner
+}
+
+func New(config Config) (*Provider, error) {
+	if config.Instance == "" {
+		config.Instance = "local"
+	}
+	if config.TTLSeconds == 0 {
+		config.TTLSeconds = 90
+	}
+	if config.Runner == nil {
+		config.Runner = commandRunner{}
+	}
+	return &Provider{config: config, runner: config.Runner}, nil
+}
+
+func (p *Provider) Descriptor() extensions.Descriptor {
+	return extensions.Descriptor{Name: "slurm", Instance: p.config.Instance, TTLSeconds: p.config.TTLSeconds,
+		Capabilities: []string{"slurm.cluster", "slurm.partition", "slurm.job", "slurm.gpu_allocation"}}
+}
+
+func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
+	clusterID := "slurm.cluster:" + p.config.Instance
+	resources := []extensions.Resource{}
+	relationships := []extensions.Relationship{}
+	sinfo, err := p.runner.Run(ctx, "sinfo", "--noheader", "-o", "%P|%a|%D|%T|%C|%G")
+	if err != nil || strings.TrimSpace(string(sinfo)) == "" {
+		resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "unavailable"})
+		return extensions.Payload{Resources: resources, Relationships: relationships}, nil
+	}
+	for _, line := range lines(sinfo) {
+		fields := strings.SplitN(line, "|", 6)
+		if len(fields) != 6 {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimSpace(fields[0]), "*")
+		if name == "" {
+			continue
+		}
+		id := "slurm.partition:" + name
+		resources = append(resources, extensions.Resource{ID: id, Type: "slurm.partition", Name: name, Status: strings.ToLower(strings.TrimSpace(fields[3])),
+			Attributes: rawMap(map[string]any{"availability": strings.TrimSpace(fields[1]), "nodes": parseInt(fields[2]), "cpu_allocation": strings.TrimSpace(fields[4]), "gres": strings.TrimSpace(fields[5])})})
+		relationships = append(relationships, extensions.Relationship{Source: clusterID, Target: id, Type: "contains"})
+	}
+	jobsRunning, jobsPending, jobsOther := 0, 0, 0
+	if queue, queueErr := p.runner.Run(ctx, "squeue", "--noheader", "-o", "%i|%P|%u|%T|%M|%D|%R|%b"); queueErr == nil {
+		for _, line := range lines(queue) {
+			fields := strings.SplitN(line, "|", 8)
+			if len(fields) != 8 {
+				continue
+			}
+			jobID := strings.TrimSpace(fields[0])
+			if jobID == "" {
+				continue
+			}
+			state := strings.ToUpper(strings.TrimSpace(fields[3]))
+			switch state {
+			case "RUNNING":
+				jobsRunning++
+			case "PENDING":
+				jobsPending++
+			default:
+				jobsOther++
+			}
+			id := "slurm.job:" + jobID
+			resources = append(resources, extensions.Resource{ID: id, Type: "slurm.job", Name: jobID, Status: strings.ToLower(state), Attributes: rawMap(map[string]any{
+				"partition": strings.TrimSpace(fields[1]), "user": strings.TrimSpace(fields[2]), "elapsed": strings.TrimSpace(fields[4]), "nodes": parseInt(fields[5]), "reason": strings.TrimSpace(fields[6]), "gres": strings.TrimSpace(fields[7])})})
+			relationships = append(relationships, extensions.Relationship{Source: clusterID, Target: id, Type: "contains"})
+		}
+	}
+	configured, allocated := p.gpuAllocation(ctx)
+	controllerUp := p.serviceActive(ctx, "slurmctld")
+	nodeDaemonUp := p.serviceActive(ctx, "slurmd")
+	resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "active",
+		Attributes: rawMap(map[string]any{"controller_up": controllerUp, "node_daemon_up": nodeDaemonUp}), Metrics: map[string]float64{
+			"jobs.running": float64(jobsRunning), "jobs.pending": float64(jobsPending), "jobs.other": float64(jobsOther),
+			"gpus.configured": float64(configured), "gpus.allocated": float64(allocated)}})
+	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
+	sort.Slice(relationships, func(i, j int) bool { return relationships[i].Target < relationships[j].Target })
+	return extensions.Payload{Resources: resources, Relationships: relationships}, nil
+}
+
+var configuredGPU = regexp.MustCompile(`CfgTRES=.*?gres/gpu=(\d+)`)
+var allocatedGPU = regexp.MustCompile(`AllocTRES=.*?gres/gpu=(\d+)`)
+
+func (p *Provider) gpuAllocation(ctx context.Context) (int, int) {
+	output, err := p.runner.Run(ctx, "scontrol", "show", "node", "-o")
+	if err != nil {
+		return 0, 0
+	}
+	configured, allocated := 0, 0
+	for _, line := range lines(output) {
+		if m := configuredGPU.FindStringSubmatch(line); len(m) == 2 {
+			configured += parseInt(m[1])
+		}
+		if m := allocatedGPU.FindStringSubmatch(line); len(m) == 2 {
+			allocated += parseInt(m[1])
+		}
+	}
+	return configured, allocated
+}
+func (p *Provider) serviceActive(ctx context.Context, name string) bool {
+	output, err := p.runner.Run(ctx, "systemctl", "is-active", name)
+	return err == nil && strings.TrimSpace(string(output)) == "active"
+}
+func lines(output []byte) []string {
+	var result []string
+	for _, line := range strings.Split(string(output), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			result = append(result, line)
+		}
+	}
+	return result
+}
+func parseInt(value string) int { number, _ := strconv.Atoi(strings.TrimSpace(value)); return number }
+func rawMap(values map[string]any) map[string]json.RawMessage {
+	result := make(map[string]json.RawMessage, len(values))
+	for key, value := range values {
+		encoded, _ := json.Marshal(value)
+		result[key] = encoded
+	}
+	return result
+}

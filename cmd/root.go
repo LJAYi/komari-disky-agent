@@ -202,6 +202,15 @@ func init() {
 	flags.DockerInstance = "local"
 	flags.DockerTTLSeconds = 90
 	flags.DockerTimeout = 10
+	flags.ProxmoxEndpoint = "https://127.0.0.1:8006"
+	flags.ProxmoxInstance = "local"
+	flags.ProxmoxIncludeStopped = true
+	flags.ProxmoxTTLSeconds = 90
+	flags.ProxmoxTimeout = 10
+	flags.WSLInstance = "local"
+	flags.WSLTTLSeconds = 90
+	flags.SlurmInstance = "local"
+	flags.SlurmTTLSeconds = 90
 	RootCmd.PersistentFlags().StringVarP(&flags.Token, "token", "t", "", "API token")
 	//RootCmd.MarkPersistentFlagRequired("token")
 	RootCmd.PersistentFlags().StringVarP(&flags.Endpoint, "endpoint", "e", "", "API endpoint")
@@ -248,6 +257,21 @@ func init() {
 	RootCmd.PersistentFlags().StringVar(&flags.DockerTLSKeyFile, "docker-tls-key", "", "Docker API client key file")
 	RootCmd.PersistentFlags().BoolVar(&flags.DockerTLSInsecure, "docker-tls-insecure", false, "Skip Docker API TLS certificate verification")
 	RootCmd.PersistentFlags().BoolVar(&flags.DockerAllowHTTP, "docker-allow-http", false, "Allow an unencrypted remote Docker API endpoint")
+	RootCmd.PersistentFlags().BoolVar(&flags.ProxmoxEnabled, "proxmox", false, "Enable Proxmox VE resource discovery")
+	RootCmd.PersistentFlags().StringVar(&flags.ProxmoxEndpoint, "proxmox-endpoint", "https://127.0.0.1:8006", "Proxmox VE API endpoint")
+	RootCmd.PersistentFlags().StringVar(&flags.ProxmoxInstance, "proxmox-instance", "local", "Stable Proxmox provider instance name")
+	RootCmd.PersistentFlags().StringVar(&flags.ProxmoxTokenID, "proxmox-token-id", "", "Proxmox VE API token ID")
+	RootCmd.PersistentFlags().StringVar(&flags.ProxmoxTokenSecret, "proxmox-token-secret", "", "Proxmox VE API token secret")
+	RootCmd.PersistentFlags().BoolVar(&flags.ProxmoxIncludeStopped, "proxmox-include-stopped", true, "Include stopped Proxmox VM and LXC resources")
+	RootCmd.PersistentFlags().IntVar(&flags.ProxmoxTTLSeconds, "proxmox-ttl", 90, "Proxmox snapshot TTL in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.ProxmoxTimeout, "proxmox-timeout", 10, "Proxmox API timeout in seconds")
+	RootCmd.PersistentFlags().BoolVar(&flags.ProxmoxTLSInsecure, "proxmox-tls-insecure", false, "Skip Proxmox API TLS certificate verification")
+	RootCmd.PersistentFlags().BoolVar(&flags.WSLEnabled, "wsl", false, "Enable Windows WSL distribution discovery")
+	RootCmd.PersistentFlags().StringVar(&flags.WSLInstance, "wsl-instance", "local", "Stable WSL provider instance name")
+	RootCmd.PersistentFlags().IntVar(&flags.WSLTTLSeconds, "wsl-ttl", 90, "WSL snapshot TTL in seconds")
+	RootCmd.PersistentFlags().BoolVar(&flags.SlurmEnabled, "slurm", false, "Enable local Slurm resource discovery")
+	RootCmd.PersistentFlags().StringVar(&flags.SlurmInstance, "slurm-instance", "local", "Stable Slurm provider instance name")
+	RootCmd.PersistentFlags().IntVar(&flags.SlurmTTLSeconds, "slurm-ttl", 90, "Slurm snapshot TTL in seconds")
 	RootCmd.PersistentFlags().ParseErrorsWhitelist.UnknownFlags = true
 }
 

@@ -1,0 +1,19 @@
+[Unit]
+Description=Komari Disky Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/komari-disky-agent
+ExecStart=/opt/komari-disky-agent/komari-disky-agent --config /opt/komari-disky-agent/config.json
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

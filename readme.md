@@ -59,6 +59,9 @@ disabled with `--disable-extensions` or `DISKY_DISABLE_EXTENSIONS=true`.
 Run `komari-disky-agent capabilities` to inspect the standard Agent and
 enabled provider capabilities.
 
+Run `komari-disky-agent version` to inspect the embedded release version,
+source commit, and deterministic build time before or after deployment.
+
 ## Docker Provider
 
 Docker discovery is disabled by default. Enable it together with the Plugin

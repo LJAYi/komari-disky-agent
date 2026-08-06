@@ -20,6 +20,8 @@ import (
 
 var (
 	CurrentVersion string = "0.1.0-dev"
+	BuildCommit    string = "unknown"
+	BuildTime      string = "unknown"
 	Repo           string = "LJAYi/komari-disky-agent"
 )
 

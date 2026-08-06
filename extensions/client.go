@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -127,7 +128,7 @@ func (c *Client) postOnce(ctx context.Context, body []byte, snapshot Snapshot) e
 	req.Header.Set("X-Komari-Snapshot-Sequence", strconv.FormatUint(snapshot.Sequence, 10))
 	response, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return redactRequestError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -135,4 +136,21 @@ func (c *Client) postOnce(ctx context.Context, body []byte, snapshot Snapshot) e
 		return fmt.Errorf("snapshot endpoint returned %s: %s", response.Status, strings.TrimSpace(string(message)))
 	}
 	return nil
+}
+
+func redactRequestError(err error) error {
+	var requestError *url.Error
+	if !errors.As(err, &requestError) {
+		return err
+	}
+	redacted := *requestError
+	if parsed, parseErr := url.Parse(redacted.URL); parseErr == nil {
+		query := parsed.Query()
+		if query.Has("token") {
+			query.Set("token", "REDACTED")
+			parsed.RawQuery = query.Encode()
+		}
+		redacted.URL = parsed.String()
+	}
+	return &redacted
 }

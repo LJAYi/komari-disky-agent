@@ -3,13 +3,21 @@ package extensions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+type failingRoundTripper struct{}
+
+func (failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("network unavailable")
+}
 
 func TestClientRetriesIdenticalSnapshot(t *testing.T) {
 	var mu sync.Mutex
@@ -72,6 +80,38 @@ func TestSnapshotIDIsUUIDv4(t *testing.T) {
 	}
 	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' || id[14] != '4' {
 		t.Fatalf("snapshot id is not UUIDv4: %q", id)
+	}
+}
+
+func TestClientRedactsTokenFromTransportErrors(t *testing.T) {
+	client, err := NewClient(ClientConfig{
+		URL:        "https://example.com/snapshot",
+		Token:      "super-secret-token",
+		Timeout:    time.Second,
+		MaxRetries: 0,
+		HTTPClient: &http.Client{Transport: failingRoundTripper{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.Post(context.Background(), Snapshot{
+		SchemaVersion: SchemaVersion,
+		Provider:      "fixture",
+		Instance:      "local",
+		SnapshotID:    "550e8400-e29b-41d4-a716-446655440000",
+		Sequence:      1,
+		GenerationID:  "550e8400-e29b-41d4-a716-446655440001",
+		TTLSeconds:    90,
+		Mode:          SnapshotModeFull,
+	})
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if strings.Contains(err.Error(), "super-secret-token") {
+		t.Fatalf("transport error leaked token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "token=REDACTED") {
+		t.Fatalf("transport error did not retain a useful redacted URL: %v", err)
 	}
 }
 

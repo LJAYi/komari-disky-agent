@@ -22,3 +22,23 @@ silently overwritten. Existing `AGENT_*` environment variables remain valid.
 Stop and disable `komari-disky-agent`, then re-enable the original
 `komari-agent` service with the saved configuration. Never leave both enabled
 with the same token.
+
+## Release deployment helper
+
+For an existing Disky Agent service, `scripts/deploy-release.sh` downloads a
+named GitHub Release, verifies `SHA256SUMS`, checks the embedded build identity,
+validates the configured Providers, and atomically replaces the binary. If the
+service does not become active, it restores the previous binary automatically.
+
+```bash
+sudo scripts/deploy-release.sh Snapshot-YYMMDDHHMM \
+  --config /opt/komari-disky-agent/config.json
+```
+
+The command prints the explicit rollback path. Use only that path when rolling
+back; the rollback helper never guesses which backup should be restored:
+
+```bash
+sudo scripts/rollback-release.sh \
+  --backup /opt/komari-disky-agent/komari-disky-agent.rollback-YYYYMMDDTHHMMSSZ
+```

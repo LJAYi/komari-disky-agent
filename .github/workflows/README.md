@@ -33,12 +33,13 @@ Dockerfile:
 The agent version is embedded with:
 
 ```sh
--ldflags="-X github.com/komari-monitor/komari-agent/update.CurrentVersion=${VERSION}"
+-ldflags="-X .../update.CurrentVersion=${VERSION} -X .../update.BuildCommit=${COMMIT} -X .../update.BuildTime=${BUILD_TIME}"
 ```
 
-Do not remove this without changing the agent update and reporting logic. The
-agent uses `update.CurrentVersion` for update checks and reports it as part of
-basic info.
+`COMMIT` is the source commit and `BUILD_TIME` defaults to that commit's
+timestamp, keeping repeated builds deterministic. Do not remove these without
+changing the version command, updater, and reporting logic. The agent uses
+`update.CurrentVersion` for update checks and reports it as part of basic info.
 
 All workflows build through `scripts/build-target.sh`, which requires an
 explicit version and applies `-mod=readonly`, `-trimpath`, `-buildvcs=false`,

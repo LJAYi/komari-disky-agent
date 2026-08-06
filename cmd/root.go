@@ -102,6 +102,7 @@ var RootCmd = &cobra.Command{
 			client, err := extensions.NewClient(extensions.ClientConfig{
 				URL: flags.SnapshotURL, Token: flags.Token, Timeout: timeout,
 				MaxRetries: flags.SnapshotMaxRetries,
+				HTTPClient: dnsresolver.GetHTTPClientWithPreference(timeout, flags.PreferIPVersion),
 			})
 			if err != nil {
 				return fmt.Errorf("configure extension snapshot client: %w", err)

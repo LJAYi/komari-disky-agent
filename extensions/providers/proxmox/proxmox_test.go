@@ -28,6 +28,17 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"cpuinfo":{"model":"AMD EPYC 9354","cpus":128,"cores":64,"sockets":2},"pveversion":"pve-manager/9.0","kversion":"6.14"}}`)
 		case "/api2/json/nodes/pve-a/qemu/105/agent/get-osinfo":
 			fmt.Fprint(w, `{"data":{"result":{"pretty-name":"Ubuntu 24.04","version":"24.04","kernel-release":"6.8","machine":"x86_64"}}}`)
+		case "/api2/json/nodes/pve-a/storage":
+			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","type":"zfspool","status":"available","content":"images,rootdir","active":1,"enabled":1,"shared":0,"total":1000,"used":400,"avail":600}]}`)
+		case "/api2/json/nodes/pve-a/disks/list":
+			fmt.Fprint(w, `{"data":[{"devpath":"/dev/sda","model":"SSD 1TB","serial":"serial-1","vendor":"ACME","wwn":"wwn-1","type":"ssd","health":"PASSED","used":"ZFS","wearout":"3","size":1000,"gpt":1}]}`)
+		case "/api2/json/nodes/pve-a/disks/smart":
+			if r.URL.Query().Get("disk") != "/dev/sda" {
+				t.Fatalf("smart disk = %q", r.URL.Query().Get("disk"))
+			}
+			fmt.Fprint(w, `{"data":{"health":"PASSED","type":"ata","attributes":[{"id":5,"name":"Reallocated_Sector_Ct","value":100,"worst":100,"threshold":10,"fail":"-","raw":"0"}]}}`)
+		case "/api2/json/nodes/pve-a/disks/zfs":
+			fmt.Fprint(w, `{"data":[{"name":"rpool","health":"ONLINE","guid":123,"size":1000,"alloc":400,"free":600,"frag":2,"dedup":1}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -42,7 +53,7 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Resources) != 3 || len(payload.Relationships) != 2 {
+	if len(payload.Resources) != 6 || len(payload.Relationships) != 5 {
 		t.Fatalf("resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
 	}
 	resources := map[string]map[string]json.RawMessage{}
@@ -61,14 +72,27 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	if got := string(resources["proxmox.node:pve-a"]["cpu_sockets"]); got != "2" {
 		t.Fatalf("cpu sockets = %s", got)
 	}
+	if got := string(resources["proxmox.storage:pve-a:local-zfs"]["storage_type"]); got != `"zfspool"` {
+		t.Fatalf("storage type = %s", got)
+	}
+	if got := string(resources["proxmox.physical_disk:pve-a:%2Fdev%2Fsda"]["smart_health"]); got != `"PASSED"` {
+		t.Fatalf("smart health = %s", got)
+	}
+	if got := string(resources["proxmox.zfs_pool:pve-a:rpool"]["health"]); got != `"ONLINE"` {
+		t.Fatalf("zfs health = %s", got)
+	}
 	if payload.Relationships[0].Source != "proxmox.node:pve-a" {
 		t.Fatalf("relationship = %+v", payload.Relationships[0])
 	}
 }
 
 func TestStoppedGuestsCanBeExcluded(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"data":[{"id":"node/pve","type":"node","node":"pve","status":"online"},{"id":"lxc/101","type":"lxc","node":"pve","vmid":101,"status":"stopped"}]}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api2/json/cluster/resources" {
+			fmt.Fprint(w, `{"data":[{"id":"node/pve","type":"node","node":"pve","status":"online"},{"id":"lxc/101","type":"lxc","node":"pve","vmid":101,"status":"stopped"}]}`)
+			return
+		}
+		http.NotFound(w, r)
 	}))
 	defer server.Close()
 	provider, err := New(Config{Endpoint: server.URL, TokenID: "id", TokenSecret: "secret", IncludeStopped: false})

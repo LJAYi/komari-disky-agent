@@ -68,7 +68,8 @@ func New(config Config) (*Provider, error) {
 
 func (p *Provider) Descriptor() extensions.Descriptor {
 	return extensions.Descriptor{Name: "proxmox", Instance: p.config.Instance, TTLSeconds: p.config.TTLSeconds,
-		Capabilities: []string{"proxmox.node", "proxmox.qemu", "proxmox.lxc", "proxmox.topology"}}
+		Capabilities: []string{"proxmox.node", "proxmox.qemu", "proxmox.lxc", "proxmox.topology",
+			"proxmox.storage", "proxmox.physical_disk", "proxmox.zfs_pool"}}
 }
 
 type resource struct {
@@ -117,6 +118,68 @@ type guestOSResponse struct {
 	} `json:"data"`
 }
 
+type storageResponse struct {
+	Data []struct {
+		Storage string `json:"storage"`
+		Type    string `json:"type"`
+		Status  string `json:"status"`
+		Content string `json:"content"`
+		Active  int    `json:"active"`
+		Enabled int    `json:"enabled"`
+		Shared  int    `json:"shared"`
+		Total   int64  `json:"total"`
+		Used    int64  `json:"used"`
+		Avail   int64  `json:"avail"`
+	} `json:"data"`
+}
+
+type diskListResponse struct {
+	Data []physicalDisk `json:"data"`
+}
+
+type physicalDisk struct {
+	DevPath string `json:"devpath"`
+	Model   string `json:"model"`
+	Serial  string `json:"serial"`
+	Vendor  string `json:"vendor"`
+	WWN     string `json:"wwn"`
+	Type    string `json:"type"`
+	Health  string `json:"health"`
+	Used    string `json:"used"`
+	Wearout string `json:"wearout"`
+	Size    int64  `json:"size"`
+	GPT     int    `json:"gpt"`
+}
+
+type smartResponse struct {
+	Data struct {
+		Health     string `json:"health"`
+		Type       string `json:"type"`
+		Attributes []struct {
+			ID        int    `json:"id"`
+			Name      string `json:"name"`
+			Value     int    `json:"value"`
+			Worst     int    `json:"worst"`
+			Threshold int    `json:"threshold"`
+			Fail      string `json:"fail"`
+			Raw       string `json:"raw"`
+		} `json:"attributes"`
+	} `json:"data"`
+}
+
+type zfsResponse struct {
+	Data []struct {
+		Name   string  `json:"name"`
+		Health string  `json:"health"`
+		GUID   uint64  `json:"guid"`
+		Size   int64   `json:"size"`
+		Alloc  int64   `json:"alloc"`
+		Free   int64   `json:"free"`
+		Frag   float64 `json:"frag"`
+		Dedup  float64 `json:"dedup"`
+	} `json:"data"`
+}
+
 func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	var response resourcesResponse
 	if err := p.getJSON(ctx, "/api2/json/cluster/resources", &response); err != nil {
@@ -124,6 +187,7 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	}
 	resources := make([]extensions.Resource, 0, len(response.Data))
 	relationships := make([]extensions.Relationship, 0, len(response.Data))
+	nodes := make(map[string]struct{})
 	for _, item := range response.Data {
 		if item.Template != 0 || (item.Type != "node" && item.Type != "qemu" && item.Type != "lxc") {
 			continue
@@ -133,15 +197,76 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 		}
 		current := p.resource(ctx, item)
 		resources = append(resources, current)
+		if item.Type == "node" {
+			nodes[firstNonEmpty(item.Node, item.Name, strings.TrimPrefix(item.ID, "node/"))] = struct{}{}
+		}
 		if item.Type == "qemu" || item.Type == "lxc" {
 			relationships = append(relationships, extensions.Relationship{Source: nodeID(item.Node), Target: current.ID, Type: "hosts"})
 		}
+	}
+	for node := range nodes {
+		discovered, links := p.collectNodeInventory(ctx, node)
+		resources = append(resources, discovered...)
+		relationships = append(relationships, links...)
 	}
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 	sort.Slice(relationships, func(i, j int) bool {
 		return relationships[i].Source+"\x00"+relationships[i].Target < relationships[j].Source+"\x00"+relationships[j].Target
 	})
 	return extensions.Payload{Resources: resources, Relationships: relationships}, nil
+}
+
+func (p *Provider) collectNodeInventory(ctx context.Context, node string) ([]extensions.Resource, []extensions.Relationship) {
+	resources := make([]extensions.Resource, 0)
+	relationships := make([]extensions.Relationship, 0)
+	parent := nodeID(node)
+	var storage storageResponse
+	if p.getJSON(ctx, "/api2/json/nodes/"+url.PathEscape(node)+"/storage", &storage) == nil {
+		for _, item := range storage.Data {
+			id := proxmoxResourceID("proxmox.storage", node, item.Storage)
+			status := normalizeStorageStatus(item.Status, item.Active, item.Enabled)
+			resources = append(resources, extensions.Resource{ID: id, Type: "proxmox.storage", Name: item.Storage, Status: status,
+				Attributes: rawMap(map[string]any{"node": node, "storage": item.Storage, "storage_type": item.Type, "content": splitCSV(item.Content),
+					"active": item.Active != 0, "enabled": item.Enabled != 0, "shared": item.Shared != 0}),
+				Metrics: map[string]float64{"capacity.total_bytes": float64(item.Total), "capacity.used_bytes": float64(item.Used),
+					"capacity.available_bytes": float64(item.Avail), "capacity.used_percent": percent(item.Used, item.Total)}})
+			relationships = append(relationships, extensions.Relationship{Source: parent, Target: id, Type: "offers"})
+		}
+	}
+	var disks diskListResponse
+	if p.getJSON(ctx, "/api2/json/nodes/"+url.PathEscape(node)+"/disks/list", &disks) == nil {
+		for _, disk := range disks.Data {
+			id := proxmoxResourceID("proxmox.physical_disk", node, firstNonEmpty(disk.DevPath, disk.Serial, disk.WWN, disk.Model))
+			attrs := map[string]any{"node": node, "device": disk.DevPath, "model": disk.Model, "serial": disk.Serial,
+				"vendor": disk.Vendor, "wwn": disk.WWN, "media_type": disk.Type, "health": disk.Health,
+				"used_by": disk.Used, "wearout": disk.Wearout, "gpt": disk.GPT != 0}
+			status := normalizeHealth(disk.Health)
+			var smart smartResponse
+			if disk.DevPath != "" && p.getJSON(ctx, "/api2/json/nodes/"+url.PathEscape(node)+"/disks/smart?disk="+url.QueryEscape(disk.DevPath), &smart) == nil {
+				attrs["smart_health"] = smart.Data.Health
+				attrs["smart_type"] = smart.Data.Type
+				attrs["smart_attributes"] = smart.Data.Attributes
+				status = normalizeHealth(firstNonEmpty(smart.Data.Health, disk.Health))
+			}
+			resources = append(resources, extensions.Resource{ID: id, Type: "proxmox.physical_disk",
+				Name: firstNonEmpty(strings.TrimSpace(disk.Vendor+" "+disk.Model), disk.DevPath, disk.Serial), Status: status,
+				Attributes: rawMap(attrs), Metrics: map[string]float64{"size.bytes": float64(disk.Size)}})
+			relationships = append(relationships, extensions.Relationship{Source: parent, Target: id, Type: "contains"})
+		}
+	}
+	var pools zfsResponse
+	if p.getJSON(ctx, "/api2/json/nodes/"+url.PathEscape(node)+"/disks/zfs", &pools) == nil {
+		for _, pool := range pools.Data {
+			id := proxmoxResourceID("proxmox.zfs_pool", node, pool.Name)
+			resources = append(resources, extensions.Resource{ID: id, Type: "proxmox.zfs_pool", Name: pool.Name,
+				Status: normalizeHealth(pool.Health), Attributes: rawMap(map[string]any{"node": node, "guid": pool.GUID, "health": pool.Health}),
+				Metrics: map[string]float64{"capacity.total_bytes": float64(pool.Size), "capacity.used_bytes": float64(pool.Alloc),
+					"capacity.available_bytes": float64(pool.Free), "capacity.used_percent": percent(pool.Alloc, pool.Size),
+					"fragmentation.percent": pool.Frag, "dedup.ratio": pool.Dedup}})
+			relationships = append(relationships, extensions.Relationship{Source: parent, Target: id, Type: "contains"})
+		}
+	}
+	return resources, relationships
 }
 
 func (p *Provider) resource(ctx context.Context, item resource) extensions.Resource {
@@ -180,7 +305,12 @@ func (p *Provider) resource(ctx context.Context, item resource) extensions.Resou
 
 func (p *Provider) getJSON(ctx context.Context, path string, target any) error {
 	u := *p.base
-	u.Path = strings.TrimRight(p.base.Path, "/") + path
+	relative, err := url.Parse(path)
+	if err != nil {
+		return fmt.Errorf("invalid Proxmox API path: %w", err)
+	}
+	u.Path = strings.TrimRight(p.base.Path, "/") + relative.Path
+	u.RawQuery = relative.RawQuery
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return err
@@ -208,11 +338,57 @@ func (p *Provider) getJSON(ctx context.Context, path string, target any) error {
 }
 
 func nodeID(node string) string { return "proxmox.node:" + node }
+func proxmoxResourceID(resourceType string, components ...string) string {
+	parts := []string{resourceType}
+	for _, component := range components {
+		parts = append(parts, url.QueryEscape(strings.TrimSpace(component)))
+	}
+	return strings.Join(parts, ":")
+}
 func normalizeStatus(status string) string {
 	if status == "online" {
 		return "running"
 	}
 	return strings.ToLower(status)
+}
+func normalizeStorageStatus(status string, active, enabled int) string {
+	if enabled == 0 {
+		return "disabled"
+	}
+	if active == 0 {
+		return "offline"
+	}
+	return normalizeHealth(status)
+}
+func normalizeHealth(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ok", "online", "passed", "healthy", "available", "active":
+		return "healthy"
+	case "degraded", "warning", "warn":
+		return "degraded"
+	case "failed", "faulted", "critical", "offline", "unavail":
+		return "critical"
+	case "":
+		return "unknown"
+	default:
+		return strings.ToLower(strings.TrimSpace(status))
+	}
+}
+func splitCSV(value string) []string {
+	parts := strings.Split(value, ",")
+	result := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			result = append(result, part)
+		}
+	}
+	return result
+}
+func percent(used, total int64) float64 {
+	if used <= 0 || total <= 0 {
+		return 0
+	}
+	return float64(used) / float64(total) * 100
 }
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {

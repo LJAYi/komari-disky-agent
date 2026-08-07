@@ -138,33 +138,53 @@ type diskListResponse struct {
 }
 
 type physicalDisk struct {
-	DevPath string `json:"devpath"`
-	Model   string `json:"model"`
-	Serial  string `json:"serial"`
-	Vendor  string `json:"vendor"`
-	WWN     string `json:"wwn"`
-	Type    string `json:"type"`
-	Health  string `json:"health"`
-	Used    string `json:"used"`
-	Wearout string `json:"wearout"`
-	Size    int64  `json:"size"`
-	GPT     int    `json:"gpt"`
+	DevPath string       `json:"devpath"`
+	Model   string       `json:"model"`
+	Serial  string       `json:"serial"`
+	Vendor  string       `json:"vendor"`
+	WWN     string       `json:"wwn"`
+	Type    string       `json:"type"`
+	Health  string       `json:"health"`
+	Used    string       `json:"used"`
+	Wearout scalarString `json:"wearout"`
+	Size    int64        `json:"size"`
+	GPT     int          `json:"gpt"`
 }
 
 type smartResponse struct {
 	Data struct {
-		Health     string `json:"health"`
-		Type       string `json:"type"`
+		Health     string       `json:"health"`
+		Type       string       `json:"type"`
+		Wearout    scalarString `json:"wearout"`
 		Attributes []struct {
-			ID        int    `json:"id"`
-			Name      string `json:"name"`
-			Value     int    `json:"value"`
-			Worst     int    `json:"worst"`
-			Threshold int    `json:"threshold"`
-			Fail      string `json:"fail"`
-			Raw       string `json:"raw"`
+			ID        scalarString `json:"id"`
+			Name      string       `json:"name"`
+			Value     int          `json:"value"`
+			Worst     int          `json:"worst"`
+			Threshold int          `json:"threshold"`
+			Fail      string       `json:"fail"`
+			Raw       string       `json:"raw"`
 		} `json:"attributes"`
 	} `json:"data"`
+}
+
+type scalarString string
+
+func (value *scalarString) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*value = ""
+		return nil
+	}
+	if len(data) > 0 && data[0] == '"' {
+		var decoded string
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			return err
+		}
+		*value = scalarString(decoded)
+		return nil
+	}
+	*value = scalarString(strings.TrimSpace(string(data)))
+	return nil
 }
 
 type zfsResponse struct {
@@ -239,13 +259,16 @@ func (p *Provider) collectNodeInventory(ctx context.Context, node string) ([]ext
 			id := proxmoxResourceID("proxmox.physical_disk", node, firstNonEmpty(disk.DevPath, disk.Serial, disk.WWN, disk.Model))
 			attrs := map[string]any{"node": node, "device": disk.DevPath, "model": disk.Model, "serial": disk.Serial,
 				"vendor": disk.Vendor, "wwn": disk.WWN, "media_type": disk.Type, "health": disk.Health,
-				"used_by": disk.Used, "wearout": disk.Wearout, "gpt": disk.GPT != 0}
+				"used_by": disk.Used, "wearout": string(disk.Wearout), "gpt": disk.GPT != 0}
 			status := normalizeHealth(disk.Health)
 			var smart smartResponse
 			if disk.DevPath != "" && p.getJSON(ctx, "/api2/json/nodes/"+url.PathEscape(node)+"/disks/smart?disk="+url.QueryEscape(disk.DevPath), &smart) == nil {
 				attrs["smart_health"] = smart.Data.Health
 				attrs["smart_type"] = smart.Data.Type
 				attrs["smart_attributes"] = smart.Data.Attributes
+				if smart.Data.Wearout != "" {
+					attrs["wearout"] = string(smart.Data.Wearout)
+				}
 				status = normalizeHealth(firstNonEmpty(smart.Data.Health, disk.Health))
 			}
 			resources = append(resources, extensions.Resource{ID: id, Type: "proxmox.physical_disk",
@@ -357,6 +380,9 @@ func normalizeStorageStatus(status string, active, enabled int) string {
 	}
 	if active == 0 {
 		return "offline"
+	}
+	if strings.TrimSpace(status) == "" {
+		return "healthy"
 	}
 	return normalizeHealth(status)
 }

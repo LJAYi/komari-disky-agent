@@ -29,6 +29,23 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
                   {"Id":"compose-container","Names":["/demo-web-1"],"Image":"nginx:latest","ImageID":"sha256:nginx","Created":11,"State":"running","Status":"Up","Labels":{"com.docker.compose.project":"demo","com.docker.compose.service":"web","com.docker.compose.container-number":"1","com.docker.compose.project.working_dir":"/private/demo","com.docker.compose.project.config_files":"/private/demo/compose.yml"}},
                   {"Id":"swarm-container","Names":["/api.2.task"],"Image":"api:v1","ImageID":"sha256:api","Created":12,"State":"running","Status":"Up","Labels":{"com.docker.swarm.service.id":"service-1","com.docker.swarm.service.name":"api","com.docker.swarm.task.id":"task-1","com.docker.swarm.task.name":"api.2.task-1"}}
                 ]`)
+		case "/containers/plain-container/json":
+			fmt.Fprint(w, `{"Name":"/redis","RestartCount":2,"Config":{"Hostname":"redis"},"State":{"StartedAt":"2026-08-07T00:00:00Z","Health":{"Status":"healthy","FailingStreak":0}},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[{"Type":"volume","Name":"redis-data","Source":"/var/lib/docker/volumes/redis-data/_data","Destination":"/data","Driver":"local","Mode":"z","RW":true}],"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"127.0.0.1","HostPort":"6379"}]},"Networks":{"bridge":{"NetworkID":"network-1","IPAddress":"172.17.0.2","Gateway":"172.17.0.1","MacAddress":"02:42:ac:11:00:02"}}}}`)
+		case "/containers/compose-container/json", "/containers/swarm-container/json":
+			fmt.Fprint(w, `{"State":{"StartedAt":"2026-08-07T00:00:00Z"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{},"Networks":{}}}`)
+		case "/containers/plain-container/stats", "/containers/compose-container/stats", "/containers/swarm-container/stats":
+			if r.URL.Query().Get("stream") != "false" {
+				t.Errorf("stats stream = %q", r.URL.Query().Get("stream"))
+			}
+			fmt.Fprint(w, `{"read":"2026-08-07T00:00:10Z","cpu_stats":{"cpu_usage":{"total_usage":300,"percpu_usage":[1,1]},"system_cpu_usage":1000,"online_cpus":2},"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":500},"memory_stats":{"usage":1000,"limit":4000,"stats":{"inactive_file":200}},"networks":{"eth0":{"rx_bytes":10,"tx_bytes":20}},"blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":30},{"op":"Write","value":40}]},"pids_stats":{"current":5}}`)
+		case "/images/json":
+			fmt.Fprint(w, `[{"Id":"sha256:redis","RepoTags":["redis:7"],"RepoDigests":["redis@sha256:abc"],"Created":9,"Size":1000,"SharedSize":100,"Containers":1},{"Id":"sha256:nginx","RepoTags":["nginx:latest"],"Created":8,"Size":2000,"Containers":1}]`)
+		case "/volumes":
+			fmt.Fprint(w, `{"Volumes":[{"Name":"redis-data","Driver":"local","Mountpoint":"/var/lib/docker/volumes/redis-data/_data","CreatedAt":"2026-08-01T00:00:00Z","Scope":"local","UsageData":{"Size":500,"RefCount":1}}]}`)
+		case "/networks":
+			fmt.Fprint(w, `[{"Name":"bridge","Id":"network-1","Created":"2026-08-01T00:00:00Z","Scope":"local","Driver":"bridge","EnableIPv6":false,"Internal":false,"Attachable":false,"Ingress":false,"IPAM":{"Driver":"default","Config":[{"Subnet":"172.17.0.0/16","Gateway":"172.17.0.1"}]},"Containers":{"plain-container":{"Name":"redis","EndpointID":"endpoint-1","IPv4Address":"172.17.0.2/16"}}}]`)
+		case "/system/df":
+			fmt.Fprint(w, `{"LayersSize":3000,"BuildCache":[{"Size":400,"InUse":false},{"Size":100,"InUse":true}]}`)
 		case "/nodes":
 			fmt.Fprint(w, `[{"ID":"node-1","Version":{"Index":2},"Spec":{"Annotations":{"Name":"node-a","Labels":{"zone":"a"}},"Role":"manager","Availability":"active"},"Description":{"Hostname":"node-a","Platform":{"Architecture":"x86_64","OS":"linux"},"Engine":{"EngineVersion":"28.0.0"}},"Status":{"State":"ready","Addr":"10.0.0.1"},"ManagerStatus":{"Leader":true,"Reachability":"reachable","Addr":"10.0.0.1:2377"}}]`)
 		case "/services":
@@ -66,6 +83,9 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 		"docker.swarm.node:node-1",
 		"docker.swarm.service:service-1",
 		"docker.swarm.task:task-1",
+		"docker.image:redis",
+		"docker.volume:redis-data",
+		"docker.network:network-1",
 	} {
 		if _, ok := resources[id]; !ok {
 			t.Errorf("missing resource %q", id)
@@ -74,6 +94,16 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 	service := resources["docker.swarm.service:service-1"]
 	if service.Metrics["tasks.running"] != 1 || service.Metrics["tasks.desired"] != 2 {
 		t.Fatalf("unexpected service metrics: %#v", service.Metrics)
+	}
+	container := resources["docker.container:plain-container"]
+	if container.Metrics["cpu.percent"] != 80 || container.Metrics["memory.used_bytes"] != 800 || container.Metrics["network.rx_bytes"] != 10 {
+		t.Fatalf("unexpected container metrics: %#v", container.Metrics)
+	}
+	if got := string(container.Attributes["health"]); got != `"healthy"` {
+		t.Fatalf("container health = %s", got)
+	}
+	if resources["docker.engine:engine-id"].Metrics["storage.build_cache_reclaimable_bytes"] != 400 {
+		t.Fatalf("unexpected engine storage metrics: %#v", resources["docker.engine:engine-id"].Metrics)
 	}
 	projectJSON, err := json.Marshal(resources["docker.compose.project:demo"])
 	if err != nil {
@@ -87,6 +117,9 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 	assertRelationship(t, payload.Relationships, "docker.swarm.service:service-1", "docker.swarm.task:task-1", "owns")
 	assertRelationship(t, payload.Relationships, "docker.swarm.node:node-1", "docker.swarm.task:task-1", "runs")
 	assertRelationship(t, payload.Relationships, "docker.swarm.task:task-1", "docker.container:swarm-container", "realized_by")
+	assertRelationship(t, payload.Relationships, "docker.image:redis", "docker.container:plain-container", "used_by")
+	assertRelationship(t, payload.Relationships, "docker.volume:redis-data", "docker.container:plain-container", "mounted_by")
+	assertRelationship(t, payload.Relationships, "docker.network:network-1", "docker.container:plain-container", "attached_to")
 	assertNoDanglingRelationships(t, payload)
 
 	firstJSON, err := json.Marshal(payload)
@@ -112,8 +145,10 @@ func TestWorkerBuildsLocalSwarmTopologyFromContainerLabels(t *testing.T) {
 			fmt.Fprint(w, `{"ID":"worker-engine","Name":"worker-a","Swarm":{"NodeID":"worker-node","NodeAddr":"10.0.0.2","LocalNodeState":"active","ControlAvailable":false}}`)
 		case "/containers/json":
 			fmt.Fprint(w, `[{"Id":"container-1","Names":["/api.3.task"],"Image":"api:v1","State":"running","Labels":{"com.docker.swarm.service.id":"service-1","com.docker.swarm.service.name":"api","com.docker.swarm.task.id":"task-1","com.docker.swarm.task.name":"api.3.task-1"}}]`)
-		default:
+		case "/nodes", "/services", "/tasks":
 			t.Fatalf("worker must not request manager endpoint %s", r.URL.Path)
+		default:
+			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()

@@ -76,10 +76,13 @@ snapshot endpoint:
 ```
 
 The default endpoint is `unix:///var/run/docker.sock`. The Provider reports
-Docker Engine, containers, Compose projects/services, and Swarm
-nodes/services/tasks as full resource snapshots. It does not collect host CPU,
-memory, disk, or network metrics; the standard Agent remains authoritative for
-those values.
+Docker Engine, containers, Compose projects/services, Swarm
+nodes/services/tasks, images, volumes, networks, and Docker storage usage as
+full resource snapshots. Running containers include best-effort CPU, memory,
+network, block-I/O, PID, health, port, network, and mount details. A failed
+inspect or stats request affects only that container and never invalidates the
+whole snapshot. It does not collect host CPU, memory, disk, or network metrics;
+the standard Agent remains authoritative for those values.
 
 All containers are included by default except those labeled
 `komari.disky.monitor=false`. Use `--docker-require-label` to require
@@ -90,6 +93,12 @@ Arbitrary Docker labels are not uploaded because they may contain private
 configuration. Compose/Swarm identity labels are retained. To export a custom
 label, use `komari.disky.label.<name>=<value>`; the snapshot exposes it as
 `<name>`.
+
+Container environment variables are never collected. Mount inventory includes
+host source paths for bind mounts and Docker-managed mountpoints for named
+volumes, because those paths are needed for storage diagnosis. Treat Plugin
+snapshot access as administrative data and avoid exposing its authenticated
+resource endpoints publicly.
 
 For a remote Engine, prefer an authenticated `https://` endpoint with
 `--docker-tls-ca`, `--docker-tls-cert`, and `--docker-tls-key`. Plain `http://`
@@ -107,9 +116,14 @@ Run the Agent on the PVE host and provide a read-only API token:
   --proxmox-tls-insecure
 ```
 
-The Provider discovers PVE nodes, QEMU guests, LXC guests, host relationships,
-and QEMU OS details when QGA responds. The normal Agent report remains the
-authoritative source for the PVE host itself.
+The Provider discovers PVE nodes, QEMU guests, LXC guests, storage definitions,
+physical disks with best-effort SMART data, ZFS pools, host relationships, and
+QEMU OS details when QGA responds. The normal Agent report remains the
+authoritative source for the PVE host itself. Inventory endpoints are optional:
+missing PVE permissions or an unsupported endpoint omits only that inventory
+class and does not invalidate the node and guest snapshot. A read-only token
+may need `Sys.Audit` in addition to the permissions already used for guest
+discovery.
 
 ## Windows WSL Provider
 

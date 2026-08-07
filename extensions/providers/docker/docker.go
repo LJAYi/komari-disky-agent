@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/komari-monitor/komari-agent/extensions"
@@ -75,6 +76,7 @@ func (p *Provider) Descriptor() extensions.Descriptor {
 		Name: "docker", Instance: p.config.Instance, TTLSeconds: p.config.TTLSeconds,
 		Capabilities: []string{
 			"docker.engine", "docker.container", "docker.compose", "docker.swarm",
+			"docker.image", "docker.volume", "docker.network", "docker.storage",
 		},
 	}
 }
@@ -107,6 +109,152 @@ type containerSummary struct {
 	State   string            `json:"State"`
 	Status  string            `json:"Status"`
 	Labels  map[string]string `json:"Labels"`
+}
+
+type containerInspect struct {
+	Name         string `json:"Name"`
+	RestartCount int    `json:"RestartCount"`
+	Config       struct {
+		Hostname string `json:"Hostname"`
+	} `json:"Config"`
+	State struct {
+		StartedAt  string `json:"StartedAt"`
+		FinishedAt string `json:"FinishedAt"`
+		Health     *struct {
+			Status        string `json:"Status"`
+			FailingStreak int    `json:"FailingStreak"`
+		} `json:"Health"`
+	} `json:"State"`
+	HostConfig struct {
+		NetworkMode string `json:"NetworkMode"`
+	} `json:"HostConfig"`
+	Mounts []struct {
+		Type        string `json:"Type"`
+		Name        string `json:"Name"`
+		Source      string `json:"Source"`
+		Destination string `json:"Destination"`
+		Driver      string `json:"Driver"`
+		Mode        string `json:"Mode"`
+		RW          bool   `json:"RW"`
+		Propagation string `json:"Propagation"`
+	} `json:"Mounts"`
+	NetworkSettings struct {
+		Ports map[string][]struct {
+			HostIP   string `json:"HostIp"`
+			HostPort string `json:"HostPort"`
+		} `json:"Ports"`
+		Networks map[string]struct {
+			NetworkID  string `json:"NetworkID"`
+			IPAddress  string `json:"IPAddress"`
+			Gateway    string `json:"Gateway"`
+			MacAddress string `json:"MacAddress"`
+		} `json:"Networks"`
+	} `json:"NetworkSettings"`
+}
+
+type containerStats struct {
+	Read     string `json:"read"`
+	PreRead  string `json:"preread"`
+	CPUStats struct {
+		CPUUsage struct {
+			TotalUsage  uint64   `json:"total_usage"`
+			PercpuUsage []uint64 `json:"percpu_usage"`
+		} `json:"cpu_usage"`
+		SystemUsage uint64 `json:"system_cpu_usage"`
+		OnlineCPUs  uint32 `json:"online_cpus"`
+	} `json:"cpu_stats"`
+	PreCPUStats struct {
+		CPUUsage struct {
+			TotalUsage uint64 `json:"total_usage"`
+		} `json:"cpu_usage"`
+		SystemUsage uint64 `json:"system_cpu_usage"`
+	} `json:"precpu_stats"`
+	MemoryStats struct {
+		Usage uint64            `json:"usage"`
+		Limit uint64            `json:"limit"`
+		Stats map[string]uint64 `json:"stats"`
+	} `json:"memory_stats"`
+	Networks map[string]struct {
+		RxBytes uint64 `json:"rx_bytes"`
+		TxBytes uint64 `json:"tx_bytes"`
+	} `json:"networks"`
+	BlkioStats struct {
+		IoServiceBytesRecursive []struct {
+			Op    string `json:"op"`
+			Value uint64 `json:"value"`
+		} `json:"io_service_bytes_recursive"`
+	} `json:"blkio_stats"`
+	PidsStats struct {
+		Current uint64 `json:"current"`
+	} `json:"pids_stats"`
+}
+
+type imageSummary struct {
+	ID          string   `json:"Id"`
+	RepoTags    []string `json:"RepoTags"`
+	RepoDigests []string `json:"RepoDigests"`
+	Created     int64    `json:"Created"`
+	Size        int64    `json:"Size"`
+	SharedSize  int64    `json:"SharedSize"`
+	Containers  int64    `json:"Containers"`
+}
+
+type volumeList struct {
+	Volumes []volumeSummary `json:"Volumes"`
+}
+
+type volumeSummary struct {
+	Name       string            `json:"Name"`
+	Driver     string            `json:"Driver"`
+	Mountpoint string            `json:"Mountpoint"`
+	CreatedAt  string            `json:"CreatedAt"`
+	Scope      string            `json:"Scope"`
+	Labels     map[string]string `json:"Labels"`
+	UsageData  *struct {
+		Size     int64 `json:"Size"`
+		RefCount int64 `json:"RefCount"`
+	} `json:"UsageData"`
+}
+
+type networkSummary struct {
+	Name       string            `json:"Name"`
+	ID         string            `json:"Id"`
+	Created    string            `json:"Created"`
+	Scope      string            `json:"Scope"`
+	Driver     string            `json:"Driver"`
+	EnableIPv6 bool              `json:"EnableIPv6"`
+	Internal   bool              `json:"Internal"`
+	Attachable bool              `json:"Attachable"`
+	Ingress    bool              `json:"Ingress"`
+	Labels     map[string]string `json:"Labels"`
+	IPAM       struct {
+		Driver string `json:"Driver"`
+		Config []struct {
+			Subnet  string `json:"Subnet"`
+			IPRange string `json:"IPRange"`
+			Gateway string `json:"Gateway"`
+		} `json:"Config"`
+	} `json:"IPAM"`
+	Containers map[string]struct {
+		Name        string `json:"Name"`
+		EndpointID  string `json:"EndpointID"`
+		MacAddress  string `json:"MacAddress"`
+		IPv4Address string `json:"IPv4Address"`
+		IPv6Address string `json:"IPv6Address"`
+	} `json:"Containers"`
+}
+
+type systemDiskUsage struct {
+	LayersSize int64 `json:"LayersSize"`
+	BuildCache []struct {
+		Size  int64 `json:"Size"`
+		InUse bool  `json:"InUse"`
+	} `json:"BuildCache"`
+}
+
+type containerEnrichment struct {
+	inspect *containerInspect
+	stats   *containerStats
 }
 
 type swarmNode struct {
@@ -216,7 +364,23 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	containers = selectContainers(containers, p.config.RequireMonitorLabel)
 
 	builder := newSnapshotBuilder(info, p.config.Instance)
-	builder.addContainers(containers)
+	builder.addContainers(containers, p.enrichContainers(ctx, containers))
+	var images []imageSummary
+	if p.getJSON(ctx, "/images/json?all=1", &images) == nil {
+		builder.addImages(images, containers)
+	}
+	var volumes volumeList
+	if p.getJSON(ctx, "/volumes", &volumes) == nil {
+		builder.addVolumes(volumes.Volumes)
+	}
+	var networks []networkSummary
+	if p.getJSON(ctx, "/networks", &networks) == nil {
+		builder.addNetworks(networks)
+	}
+	var diskUsage systemDiskUsage
+	if p.getJSON(ctx, "/system/df", &diskUsage) == nil {
+		builder.addStorageUsage(diskUsage)
+	}
 	if strings.EqualFold(info.Swarm.LocalNodeState, "active") {
 		if info.Swarm.ControlAvailable {
 			var nodes []swarmNode
@@ -240,10 +404,52 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	return builder.payload(), nil
 }
 
+func (p *Provider) enrichContainers(ctx context.Context, containers []containerSummary) map[string]containerEnrichment {
+	const workers = 6
+	result := make(map[string]containerEnrichment, len(containers))
+	jobs := make(chan containerSummary)
+	var mutex sync.Mutex
+	var wait sync.WaitGroup
+	worker := func() {
+		defer wait.Done()
+		for container := range jobs {
+			entry := containerEnrichment{}
+			var inspect containerInspect
+			if p.getJSON(ctx, "/containers/"+url.PathEscape(container.ID)+"/json", &inspect) == nil {
+				entry.inspect = &inspect
+			}
+			if strings.EqualFold(container.State, "running") {
+				var stats containerStats
+				if p.getJSON(ctx, "/containers/"+url.PathEscape(container.ID)+"/stats?stream=false", &stats) == nil {
+					entry.stats = &stats
+				}
+			}
+			mutex.Lock()
+			result[container.ID] = entry
+			mutex.Unlock()
+		}
+	}
+	count := workers
+	if len(containers) < count {
+		count = len(containers)
+	}
+	for range count {
+		wait.Add(1)
+		go worker()
+	}
+	for _, container := range containers {
+		jobs <- container
+	}
+	close(jobs)
+	wait.Wait()
+	return result
+}
+
 type snapshotBuilder struct {
 	resources     map[string]extensions.Resource
 	relationships map[string]extensions.Relationship
 	engineID      string
+	containerIDs  map[string]string
 }
 
 func newSnapshotBuilder(info engineInfo, fallbackID string) *snapshotBuilder {
@@ -251,7 +457,7 @@ func newSnapshotBuilder(info engineInfo, fallbackID string) *snapshotBuilder {
 	engineID := resourceID("docker.engine", engineIdentity)
 	b := &snapshotBuilder{
 		resources: make(map[string]extensions.Resource), relationships: make(map[string]extensions.Relationship),
-		engineID: engineID,
+		engineID: engineID, containerIDs: make(map[string]string),
 	}
 	clusterID := ""
 	if info.Swarm.Cluster != nil {
@@ -271,22 +477,208 @@ func newSnapshotBuilder(info engineInfo, fallbackID string) *snapshotBuilder {
 	return b
 }
 
-func (b *snapshotBuilder) addContainers(containers []containerSummary) {
+func (b *snapshotBuilder) addContainers(containers []containerSummary, enrichment map[string]containerEnrichment) {
 	sort.Slice(containers, func(i, j int) bool { return containers[i].ID < containers[j].ID })
 	for _, container := range containers {
 		containerID := resourceID("docker.container", container.ID)
+		b.containerIDs[container.ID] = containerID
 		name := strings.TrimPrefix(first(container.Names), "/")
+		attrs := map[string]any{
+			"container_id": container.ID, "image": container.Image, "image_id": container.ImageID,
+			"created": container.Created, "status_text": container.Status,
+		}
+		metrics := map[string]float64{}
+		if detail := enrichment[container.ID]; detail.inspect != nil {
+			mergeContainerInspect(attrs, detail.inspect)
+			if detail.inspect.State.Health != nil {
+				attrs["health"] = detail.inspect.State.Health.Status
+				attrs["health_failing_streak"] = detail.inspect.State.Health.FailingStreak
+			}
+		}
+		if detail := enrichment[container.ID]; detail.stats != nil {
+			metrics = containerMetrics(detail.stats)
+			attrs["stats_collected_at"] = detail.stats.Read
+		}
 		b.addResource(extensions.Resource{
 			ID: containerID, Type: "docker.container", Name: firstNonEmpty(name, shortID(container.ID)), Status: container.State,
-			Labels: safeLabels(container.Labels),
-			Attributes: attributes(map[string]any{
-				"container_id": container.ID, "image": container.Image, "image_id": container.ImageID,
-				"created": container.Created, "status_text": container.Status,
-			}),
+			Labels:     safeLabels(container.Labels),
+			Attributes: attributes(attrs), Metrics: metrics,
 		})
 		b.addRelationship(b.engineID, containerID, "contains", nil)
 		b.addCompose(container, containerID)
 	}
+}
+
+func mergeContainerInspect(attrs map[string]any, inspect *containerInspect) {
+	attrs["hostname"] = inspect.Config.Hostname
+	attrs["restart_count"] = inspect.RestartCount
+	attrs["started_at"] = inspect.State.StartedAt
+	attrs["finished_at"] = inspect.State.FinishedAt
+	attrs["network_mode"] = inspect.HostConfig.NetworkMode
+	mounts := make([]map[string]any, 0, len(inspect.Mounts))
+	for _, mount := range inspect.Mounts {
+		mounts = append(mounts, map[string]any{"type": mount.Type, "name": mount.Name, "source": mount.Source,
+			"destination": mount.Destination, "driver": mount.Driver, "mode": mount.Mode, "rw": mount.RW, "propagation": mount.Propagation})
+	}
+	attrs["mounts"] = mounts
+	ports := make([]map[string]any, 0, len(inspect.NetworkSettings.Ports))
+	for containerPort, bindings := range inspect.NetworkSettings.Ports {
+		if len(bindings) == 0 {
+			ports = append(ports, map[string]any{"container_port": containerPort})
+			continue
+		}
+		for _, binding := range bindings {
+			ports = append(ports, map[string]any{"container_port": containerPort, "host_ip": binding.HostIP, "host_port": binding.HostPort})
+		}
+	}
+	sort.Slice(ports, func(i, j int) bool { return fmt.Sprint(ports[i]) < fmt.Sprint(ports[j]) })
+	attrs["ports"] = ports
+	networks := make([]map[string]any, 0, len(inspect.NetworkSettings.Networks))
+	for name, network := range inspect.NetworkSettings.Networks {
+		networks = append(networks, map[string]any{"name": name, "network_id": network.NetworkID, "ip_address": network.IPAddress,
+			"gateway": network.Gateway, "mac_address": network.MacAddress})
+	}
+	sort.Slice(networks, func(i, j int) bool { return fmt.Sprint(networks[i]["name"]) < fmt.Sprint(networks[j]["name"]) })
+	attrs["networks"] = networks
+}
+
+func containerMetrics(stats *containerStats) map[string]float64 {
+	metrics := map[string]float64{}
+	var cpuDelta, systemDelta uint64
+	if stats.CPUStats.CPUUsage.TotalUsage >= stats.PreCPUStats.CPUUsage.TotalUsage {
+		cpuDelta = stats.CPUStats.CPUUsage.TotalUsage - stats.PreCPUStats.CPUUsage.TotalUsage
+	}
+	if stats.CPUStats.SystemUsage >= stats.PreCPUStats.SystemUsage {
+		systemDelta = stats.CPUStats.SystemUsage - stats.PreCPUStats.SystemUsage
+	}
+	cpus := stats.CPUStats.OnlineCPUs
+	if cpus == 0 {
+		cpus = uint32(len(stats.CPUStats.CPUUsage.PercpuUsage))
+	}
+	if cpuDelta > 0 && systemDelta > 0 && cpus > 0 {
+		metrics["cpu.percent"] = float64(cpuDelta) / float64(systemDelta) * float64(cpus) * 100
+	}
+	cache := stats.MemoryStats.Stats["inactive_file"]
+	if cache == 0 {
+		cache = stats.MemoryStats.Stats["cache"]
+	}
+	used := stats.MemoryStats.Usage
+	if cache < used {
+		used -= cache
+	}
+	metrics["memory.used_bytes"] = float64(used)
+	metrics["memory.limit_bytes"] = float64(stats.MemoryStats.Limit)
+	if stats.MemoryStats.Limit > 0 {
+		metrics["memory.percent"] = float64(used) / float64(stats.MemoryStats.Limit) * 100
+	}
+	var rx, tx uint64
+	for _, network := range stats.Networks {
+		rx += network.RxBytes
+		tx += network.TxBytes
+	}
+	metrics["network.rx_bytes"] = float64(rx)
+	metrics["network.tx_bytes"] = float64(tx)
+	var read, write uint64
+	for _, item := range stats.BlkioStats.IoServiceBytesRecursive {
+		switch strings.ToLower(item.Op) {
+		case "read":
+			read += item.Value
+		case "write":
+			write += item.Value
+		}
+	}
+	metrics["block.read_bytes"] = float64(read)
+	metrics["block.write_bytes"] = float64(write)
+	metrics["pids.current"] = float64(stats.PidsStats.Current)
+	return metrics
+}
+
+func (b *snapshotBuilder) addImages(images []imageSummary, containers []containerSummary) {
+	sort.Slice(images, func(i, j int) bool { return images[i].ID < images[j].ID })
+	for _, image := range images {
+		id := resourceID("docker.image", strings.TrimPrefix(image.ID, "sha256:"))
+		name := firstNonEmpty(first(image.RepoTags), first(image.RepoDigests), shortID(strings.TrimPrefix(image.ID, "sha256:")))
+		b.addResource(extensions.Resource{ID: id, Type: "docker.image", Name: name, Status: "available",
+			Attributes: attributes(map[string]any{"image_id": image.ID, "repo_tags": image.RepoTags, "repo_digests": image.RepoDigests,
+				"created": image.Created, "size_bytes": image.Size, "shared_size_bytes": image.SharedSize, "containers": image.Containers}),
+			Metrics: map[string]float64{"size.bytes": float64(image.Size)}})
+		b.addRelationship(b.engineID, id, "contains", nil)
+		for _, container := range containers {
+			if container.ImageID == image.ID {
+				b.addRelationship(id, b.containerIDs[container.ID], "used_by", nil)
+			}
+		}
+	}
+}
+
+func (b *snapshotBuilder) addVolumes(volumes []volumeSummary) {
+	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Name < volumes[j].Name })
+	for _, volume := range volumes {
+		id := resourceID("docker.volume", volume.Name)
+		attrs := map[string]any{"driver": volume.Driver, "mountpoint": volume.Mountpoint, "created_at": volume.CreatedAt, "scope": volume.Scope}
+		metrics := map[string]float64{}
+		if volume.UsageData != nil {
+			attrs["ref_count"] = volume.UsageData.RefCount
+			metrics["size.bytes"] = float64(volume.UsageData.Size)
+			metrics["references"] = float64(volume.UsageData.RefCount)
+		}
+		b.addResource(extensions.Resource{ID: id, Type: "docker.volume", Name: volume.Name, Status: "available",
+			Labels: safeLabels(volume.Labels), Attributes: attributes(attrs), Metrics: metrics})
+		b.addRelationship(b.engineID, id, "contains", nil)
+	}
+	for containerID, resourceID := range b.containerIDs {
+		resource := b.resources[resourceID]
+		var mounts []map[string]any
+		if raw := resource.Attributes["mounts"]; raw != nil && json.Unmarshal(raw, &mounts) == nil {
+			for _, mount := range mounts {
+				if mount["type"] == "volume" && fmt.Sprint(mount["name"]) != "" {
+					volumeID := resourceIDForVolume(fmt.Sprint(mount["name"]))
+					if _, exists := b.resources[volumeID]; exists {
+						b.addRelationship(volumeID, b.containerIDs[containerID], "mounted_by", nil)
+					}
+				}
+			}
+		}
+	}
+}
+
+func resourceIDForVolume(name string) string { return resourceID("docker.volume", name) }
+
+func (b *snapshotBuilder) addNetworks(networks []networkSummary) {
+	sort.Slice(networks, func(i, j int) bool { return networks[i].ID < networks[j].ID })
+	for _, network := range networks {
+		id := resourceID("docker.network", network.ID)
+		subnets := make([]map[string]any, 0, len(network.IPAM.Config))
+		for _, config := range network.IPAM.Config {
+			subnets = append(subnets, map[string]any{"subnet": config.Subnet, "ip_range": config.IPRange, "gateway": config.Gateway})
+		}
+		b.addResource(extensions.Resource{ID: id, Type: "docker.network", Name: network.Name, Status: "available", Labels: safeLabels(network.Labels),
+			Attributes: attributes(map[string]any{"network_id": network.ID, "created_at": network.Created, "scope": network.Scope,
+				"driver": network.Driver, "ipam_driver": network.IPAM.Driver, "subnets": subnets, "enable_ipv6": network.EnableIPv6,
+				"internal": network.Internal, "attachable": network.Attachable, "ingress": network.Ingress,
+				"attached_containers": len(network.Containers)})})
+		b.addRelationship(b.engineID, id, "contains", nil)
+		for containerID := range network.Containers {
+			if target := b.containerIDs[containerID]; target != "" {
+				b.addRelationship(id, target, "attached_to", nil)
+			}
+		}
+	}
+}
+
+func (b *snapshotBuilder) addStorageUsage(usage systemDiskUsage) {
+	resource := b.resources[b.engineID]
+	var buildSize, reclaimable int64
+	for _, cache := range usage.BuildCache {
+		buildSize += cache.Size
+		if !cache.InUse {
+			reclaimable += cache.Size
+		}
+	}
+	resource.Metrics["storage.layers_bytes"] = float64(usage.LayersSize)
+	resource.Metrics["storage.build_cache_bytes"] = float64(buildSize)
+	resource.Metrics["storage.build_cache_reclaimable_bytes"] = float64(reclaimable)
+	b.resources[b.engineID] = resource
 }
 
 func (b *snapshotBuilder) addCompose(container containerSummary, containerID string) {

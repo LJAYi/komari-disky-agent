@@ -6,6 +6,7 @@ package proxmox
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -364,9 +365,27 @@ func nodeID(node string) string { return "proxmox.node:" + node }
 func proxmoxResourceID(resourceType string, components ...string) string {
 	parts := []string{resourceType}
 	for _, component := range components {
-		parts = append(parts, url.QueryEscape(strings.TrimSpace(component)))
+		parts = append(parts, resourceIDComponent(component))
 	}
 	return strings.Join(parts, ":")
+}
+
+func resourceIDComponent(component string) string {
+	component = strings.TrimSpace(component)
+	if component != "" && !strings.HasPrefix(component, "b64-") {
+		valid := true
+		for _, r := range component {
+			if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') ||
+				(r >= '0' && r <= '9') || strings.ContainsRune("._/@-", r)) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return component
+		}
+	}
+	return "b64-" + base64.RawURLEncoding.EncodeToString([]byte(component))
 }
 func normalizeStatus(status string) string {
 	if status == "online" {

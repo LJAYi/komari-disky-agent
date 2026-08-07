@@ -80,7 +80,7 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	if statuses["proxmox.storage:pve-a:local-zfs"] != "healthy" {
 		t.Fatalf("storage status was not normalized")
 	}
-	if got := string(resources["proxmox.physical_disk:pve-a:%2Fdev%2Fsda"]["smart_health"]); got != `"PASSED"` {
+	if got := string(resources["proxmox.physical_disk:pve-a:/dev/sda"]["smart_health"]); got != `"PASSED"` {
 		t.Fatalf("smart health = %s", got)
 	}
 	if got := string(resources["proxmox.zfs_pool:pve-a:rpool"]["health"]); got != `"ONLINE"` {
@@ -88,6 +88,20 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	}
 	if payload.Relationships[0].Source != "proxmox.node:pve-a" {
 		t.Fatalf("relationship = %+v", payload.Relationships[0])
+	}
+}
+
+func TestResourceIDComponentsMatchPluginIdentifiers(t *testing.T) {
+	tests := map[string]string{
+		"/dev/sda":      "/dev/sda",
+		"local-zfs":     "local-zfs",
+		"pool with gap": "b64-cG9vbCB3aXRoIGdhcA",
+		"b64-literal":   "b64-YjY0LWxpdGVyYWw",
+	}
+	for input, want := range tests {
+		if got := resourceIDComponent(input); got != want {
+			t.Errorf("resourceIDComponent(%q) = %q, want %q", input, got, want)
+		}
 	}
 }
 

@@ -29,14 +29,14 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 		case "/api2/json/nodes/pve-a/qemu/105/agent/get-osinfo":
 			fmt.Fprint(w, `{"data":{"result":{"pretty-name":"Ubuntu 24.04","version":"24.04","kernel-release":"6.8","machine":"x86_64"}}}`)
 		case "/api2/json/nodes/pve-a/storage":
-			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","type":"zfspool","status":"available","content":"images,rootdir","active":1,"enabled":1,"shared":0,"total":1000,"used":400,"avail":600}]}`)
+			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","type":"zfspool","content":"images,rootdir","active":1,"enabled":1,"shared":0,"total":1000,"used":400,"avail":600}]}`)
 		case "/api2/json/nodes/pve-a/disks/list":
-			fmt.Fprint(w, `{"data":[{"devpath":"/dev/sda","model":"SSD 1TB","serial":"serial-1","vendor":"ACME","wwn":"wwn-1","type":"ssd","health":"PASSED","used":"ZFS","wearout":"3","size":1000,"gpt":1}]}`)
+			fmt.Fprint(w, `{"data":[{"devpath":"/dev/sda","model":"SSD 1TB","serial":"serial-1","vendor":"ACME","wwn":"wwn-1","type":"ssd","health":"PASSED","used":"ZFS","wearout":3,"size":1000,"gpt":1}]}`)
 		case "/api2/json/nodes/pve-a/disks/smart":
 			if r.URL.Query().Get("disk") != "/dev/sda" {
 				t.Fatalf("smart disk = %q", r.URL.Query().Get("disk"))
 			}
-			fmt.Fprint(w, `{"data":{"health":"PASSED","type":"ata","attributes":[{"id":5,"name":"Reallocated_Sector_Ct","value":100,"worst":100,"threshold":10,"fail":"-","raw":"0"}]}}`)
+			fmt.Fprint(w, `{"data":{"health":"PASSED","type":"ata","attributes":[{"id":"5","name":"Reallocated_Sector_Ct","value":100,"worst":100,"threshold":10,"fail":"-","raw":"0"}]}}`)
 		case "/api2/json/nodes/pve-a/disks/zfs":
 			fmt.Fprint(w, `{"data":[{"name":"rpool","health":"ONLINE","guid":123,"size":1000,"alloc":400,"free":600,"frag":2,"dedup":1}]}`)
 		default:
@@ -57,8 +57,10 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 		t.Fatalf("resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
 	}
 	resources := map[string]map[string]json.RawMessage{}
+	statuses := map[string]string{}
 	for _, resource := range payload.Resources {
 		resources[resource.ID] = resource.Attributes
+		statuses[resource.ID] = resource.Status
 	}
 	if _, ok := resources["proxmox.node:pve-a"]; !ok {
 		t.Fatal("missing PVE node")
@@ -74,6 +76,9 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	}
 	if got := string(resources["proxmox.storage:pve-a:local-zfs"]["storage_type"]); got != `"zfspool"` {
 		t.Fatalf("storage type = %s", got)
+	}
+	if statuses["proxmox.storage:pve-a:local-zfs"] != "healthy" {
+		t.Fatalf("storage status was not normalized")
 	}
 	if got := string(resources["proxmox.physical_disk:pve-a:%2Fdev%2Fsda"]["smart_health"]); got != `"PASSED"` {
 		t.Fatalf("smart health = %s", got)

@@ -52,7 +52,7 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 			if r.URL.Query().Get("status") != "true" {
 				t.Errorf("status query = %q", r.URL.Query().Get("status"))
 			}
-			fmt.Fprint(w, `[{"ID":"service-1","Version":{"Index":3},"Spec":{"Annotations":{"Name":"api","Labels":{"team":"platform"}},"TaskTemplate":{"ContainerSpec":{"Image":"api:v1"}},"Mode":{"Replicated":{"Replicas":2}}},"ServiceStatus":{"RunningTasks":1,"DesiredTasks":2}}]`)
+			fmt.Fprint(w, `[{"ID":"service-1","Version":{"Index":3},"Spec":{"Annotations":{"Name":"api","Labels":{"team":"platform"}},"TaskTemplate":{"ContainerSpec":{"Image":"api:v1"}},"Mode":{"Replicated":{"Replicas":2}}},"UpdateStatus":{"State":"completed","Message":"update completed"},"ServiceStatus":{"RunningTasks":1,"DesiredTasks":2}}]`)
 		case "/tasks":
 			fmt.Fprint(w, `[{"ID":"task-1","ServiceID":"service-1","NodeID":"node-1","Slot":2,"Version":{"Index":4},"DesiredState":"running","Status":{"State":"running","ContainerStatus":{"ContainerID":"swarm-container"}},"Spec":{"ContainerSpec":{"Image":"api:v1"}}}]`)
 		default:
@@ -94,6 +94,12 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 	service := resources["docker.swarm.service:service-1"]
 	if service.Metrics["tasks.running"] != 1 || service.Metrics["tasks.desired"] != 2 {
 		t.Fatalf("unexpected service metrics: %#v", service.Metrics)
+	}
+	if service.Status != "degraded" {
+		t.Fatalf("service operational status = %q, want degraded", service.Status)
+	}
+	if got := string(service.Attributes["update_state"]); got != `"completed"` {
+		t.Fatalf("service update state = %s", got)
 	}
 	container := resources["docker.container:plain-container"]
 	if container.Metrics["cpu.percent"] != 80 || container.Metrics["memory.used_bytes"] != 800 || container.Metrics["network.rx_bytes"] != 10 {

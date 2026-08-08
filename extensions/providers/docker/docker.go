@@ -795,12 +795,27 @@ func (b *snapshotBuilder) addSwarmAPI(nodes []swarmNode, services []swarmService
 		}
 		metrics := map[string]float64{}
 		if service.UpdateStatus != nil {
-			status = firstNonEmpty(service.UpdateStatus.State, status)
+			// UpdateStatus describes the last deployment lifecycle (for example
+			// "completed"), not whether the service is currently available.
+			// Preserve it as detail instead of replacing the operational status.
+			attrs["update_state"] = service.UpdateStatus.State
 			attrs["update_message"] = service.UpdateStatus.Message
 		}
 		if service.ServiceStatus != nil {
-			metrics["tasks.running"] = float64(service.ServiceStatus.RunningTasks)
-			metrics["tasks.desired"] = float64(service.ServiceStatus.DesiredTasks)
+			running := service.ServiceStatus.RunningTasks
+			desired := service.ServiceStatus.DesiredTasks
+			metrics["tasks.running"] = float64(running)
+			metrics["tasks.desired"] = float64(desired)
+			switch {
+			case desired == 0:
+				status = "scaled_down"
+			case running == 0:
+				status = "unavailable"
+			case running < desired:
+				status = "degraded"
+			default:
+				status = "active"
+			}
 		}
 		b.addResource(extensions.Resource{
 			ID: id, Type: "docker.swarm.service", Name: firstNonEmpty(service.Spec.Annotations.Name, shortID(service.ID)),

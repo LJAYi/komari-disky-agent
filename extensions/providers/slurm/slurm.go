@@ -84,23 +84,29 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 		if name == "" {
 			continue
 		}
+		cpuAllocated, cpuIdle, cpuOther, cpuTotal := parseCPUAllocation(fields[4])
 		id := "slurm.partition:" + name
 		resources = append(resources, extensions.Resource{ID: id, Type: "slurm.partition", Name: name, Status: strings.ToLower(strings.TrimSpace(fields[3])),
-			Attributes: rawMap(map[string]any{"availability": strings.TrimSpace(fields[1]), "nodes": parseInt(fields[2]), "cpu_allocation": strings.TrimSpace(fields[4]), "gres": strings.TrimSpace(fields[5])})})
+			Attributes: rawMap(map[string]any{"availability": strings.TrimSpace(fields[1]), "nodes": parseInt(fields[2]), "cpu_allocation": strings.TrimSpace(fields[4]), "gres": strings.TrimSpace(fields[5])}),
+			Metrics: map[string]float64{"nodes.total": float64(parseInt(fields[2])), "cpus.allocated": float64(cpuAllocated),
+				"cpus.idle": float64(cpuIdle), "cpus.other": float64(cpuOther), "cpus.total": float64(cpuTotal),
+				"gpus.configured": float64(gresGPUCount(fields[5]))}})
 		relationships = append(relationships, extensions.Relationship{Source: clusterID, Target: id, Type: "contains"})
 	}
 	jobsRunning, jobsPending, jobsOther := 0, 0, 0
-	if queue, queueErr := p.runner.Run(ctx, "squeue", "--noheader", "-o", "%i|%P|%u|%T|%M|%D|%R|%b"); queueErr == nil {
+	queueAvailable := false
+	if queue, queueErr := p.runner.Run(ctx, "squeue", "--noheader", "-o", "%i|%j|%P|%u|%T|%M|%D|%R|%b"); queueErr == nil {
+		queueAvailable = true
 		for _, line := range lines(queue) {
-			fields := strings.SplitN(line, "|", 8)
-			if len(fields) != 8 {
+			fields := strings.SplitN(line, "|", 9)
+			if len(fields) != 9 {
 				continue
 			}
 			jobID := strings.TrimSpace(fields[0])
 			if jobID == "" {
 				continue
 			}
-			state := strings.ToUpper(strings.TrimSpace(fields[3]))
+			state := strings.ToUpper(strings.TrimSpace(fields[4]))
 			switch state {
 			case "RUNNING":
 				jobsRunning++
@@ -110,16 +116,18 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 				jobsOther++
 			}
 			id := "slurm.job:" + jobID
-			resources = append(resources, extensions.Resource{ID: id, Type: "slurm.job", Name: jobID, Status: strings.ToLower(state), Attributes: rawMap(map[string]any{
-				"partition": strings.TrimSpace(fields[1]), "user": strings.TrimSpace(fields[2]), "elapsed": strings.TrimSpace(fields[4]), "nodes": parseInt(fields[5]), "reason": strings.TrimSpace(fields[6]), "gres": strings.TrimSpace(fields[7])})})
+			resources = append(resources, extensions.Resource{ID: id, Type: "slurm.job", Name: firstNonEmpty(strings.TrimSpace(fields[1]), jobID), Status: strings.ToLower(state), Attributes: rawMap(map[string]any{
+				"job_id": jobID, "partition": strings.TrimSpace(fields[2]), "user": strings.TrimSpace(fields[3]),
+				"elapsed": strings.TrimSpace(fields[5]), "nodes": parseInt(fields[6]), "reason": strings.TrimSpace(fields[7]), "gres": strings.TrimSpace(fields[8])})})
 			relationships = append(relationships, extensions.Relationship{Source: clusterID, Target: id, Type: "contains"})
 		}
 	}
-	configured, allocated := p.gpuAllocation(ctx)
+	configured, allocated, allocationAvailable := p.gpuAllocation(ctx)
 	controllerUp := p.serviceActive(ctx, "slurmctld")
 	nodeDaemonUp := p.serviceActive(ctx, "slurmd")
 	resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "active",
-		Attributes: p.clusterAttributes(map[string]any{"controller_up": controllerUp, "node_daemon_up": nodeDaemonUp}), Metrics: map[string]float64{
+		Attributes: p.clusterAttributes(map[string]any{"controller_up": controllerUp, "node_daemon_up": nodeDaemonUp,
+			"queue_available": queueAvailable, "gpu_allocation_available": allocationAvailable}), Metrics: map[string]float64{
 			"jobs.running": float64(jobsRunning), "jobs.pending": float64(jobsPending), "jobs.other": float64(jobsOther),
 			"gpus.configured": float64(configured), "gpus.allocated": float64(allocated)}})
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
@@ -139,24 +147,62 @@ func (p *Provider) clusterAttributes(values map[string]any) map[string]json.RawM
 	return rawMap(values)
 }
 
-var configuredGPU = regexp.MustCompile(`CfgTRES=.*?gres/gpu=(\d+)`)
-var allocatedGPU = regexp.MustCompile(`AllocTRES=.*?gres/gpu=(\d+)`)
+var configuredTRES = regexp.MustCompile(`(?:^|\s)CfgTRES=(\S+)`)
+var allocatedTRES = regexp.MustCompile(`(?:^|\s)AllocTRES=(\S+)`)
 
-func (p *Provider) gpuAllocation(ctx context.Context) (int, int) {
+func (p *Provider) gpuAllocation(ctx context.Context) (int, int, bool) {
 	output, err := p.runner.Run(ctx, "scontrol", "show", "node", "-o")
 	if err != nil {
-		return 0, 0
+		return 0, 0, false
 	}
 	configured, allocated := 0, 0
 	for _, line := range lines(output) {
-		if m := configuredGPU.FindStringSubmatch(line); len(m) == 2 {
-			configured += parseInt(m[1])
+		if m := configuredTRES.FindStringSubmatch(line); len(m) == 2 {
+			configured += gpuTRESCount(m[1])
 		}
-		if m := allocatedGPU.FindStringSubmatch(line); len(m) == 2 {
-			allocated += parseInt(m[1])
+		if m := allocatedTRES.FindStringSubmatch(line); len(m) == 2 {
+			allocated += gpuTRESCount(m[1])
 		}
 	}
-	return configured, allocated
+	return configured, allocated, true
+}
+
+func gpuTRESCount(tres string) int {
+	typed := 0
+	for _, item := range strings.Split(tres, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok {
+			continue
+		}
+		switch {
+		case key == "gres/gpu":
+			return parseInt(value)
+		case strings.HasPrefix(key, "gres/gpu:"):
+			typed += parseInt(value)
+		}
+	}
+	return typed
+}
+
+func gresGPUCount(gres string) int {
+	total := 0
+	for _, item := range strings.Split(gres, ",") {
+		item = strings.SplitN(item, "(", 2)[0]
+		parts := strings.Split(strings.TrimSpace(item), ":")
+		if len(parts) < 2 || parts[0] != "gpu" {
+			continue
+		}
+		total += parseInt(parts[len(parts)-1])
+	}
+	return total
+}
+
+func parseCPUAllocation(value string) (allocated, idle, other, total int) {
+	parts := strings.Split(value, "/")
+	if len(parts) != 4 {
+		return 0, 0, 0, 0
+	}
+	return parseInt(parts[0]), parseInt(parts[1]), parseInt(parts[2]), parseInt(parts[3])
 }
 func (p *Provider) serviceActive(ctx context.Context, name string) bool {
 	output, err := p.runner.Run(ctx, "systemctl", "is-active", name)
@@ -172,6 +218,14 @@ func lines(output []byte) []string {
 	return result
 }
 func parseInt(value string) int { number, _ := strconv.Atoi(strings.TrimSpace(value)); return number }
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
 func rawMap(values map[string]any) map[string]json.RawMessage {
 	result := make(map[string]json.RawMessage, len(values))
 	for key, value := range values {

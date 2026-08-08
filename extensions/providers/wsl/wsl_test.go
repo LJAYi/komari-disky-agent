@@ -2,6 +2,8 @@ package wsl
 
 import (
 	"context"
+	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +75,24 @@ func TestCollectAppliesAliasAndParentReference(t *testing.T) {
 	}
 	if string(resource.Attributes["parent_resource_id"]) != `"proxmox.qemu:42"` {
 		t.Fatalf("parent_resource_id = %s", resource.Attributes["parent_resource_id"])
+	}
+}
+
+func TestDiscoveryScriptNeverStartsOrEntersDistribution(t *testing.T) {
+	// The sole wsl.exe call is an inventory query restricted to distributions
+	// that are already running. Internal /proc collection would require -d or
+	// --distribution and could wake a stopped distribution.
+	wslCalls := regexp.MustCompile(`(?m)^\s*& wsl\.exe[^\r\n]*`).FindAllString(DiscoveryPowerShellScript, -1)
+	if len(wslCalls) != 1 {
+		t.Fatalf("wsl.exe calls = %v", wslCalls)
+	}
+	call := strings.ToLower(wslCalls[0])
+	if !strings.Contains(call, "--list --running --quiet") {
+		t.Fatalf("unsafe WSL inventory call: %s", call)
+	}
+	for _, forbidden := range []string{" -d ", "--distribution", "--exec", "--shell-type"} {
+		if strings.Contains(call, forbidden) {
+			t.Fatalf("discovery may start a distribution via %q: %s", forbidden, call)
+		}
 	}
 }

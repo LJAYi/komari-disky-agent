@@ -35,6 +35,13 @@ func (p failingProvider) Collect(context.Context) (Payload, error) {
 	return Payload{}, errors.New("fixture collection failed")
 }
 
+type panickingProvider struct{ descriptor Descriptor }
+
+func (p panickingProvider) Descriptor() Descriptor { return p.descriptor }
+func (p panickingProvider) Collect(context.Context) (Payload, error) {
+	panic("fixture panic")
+}
+
 func (p *recordingPoster) Post(_ context.Context, snapshot Snapshot) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -55,6 +62,37 @@ func TestManagerDoesNotPostCollectionFailure(t *testing.T) {
 	manager.collect(context.Background())
 	if len(poster.snapshots) != 0 {
 		t.Fatalf("collection failure posted %d snapshots", len(poster.snapshots))
+	}
+}
+
+func TestManagerIsolatesProviderFailureAndPanic(t *testing.T) {
+	registry := NewRegistry()
+	providers := []Provider{
+		fixtureProvider{descriptor: Descriptor{Name: "fixture", Instance: "before", TTLSeconds: 60}},
+		failingProvider{descriptor: Descriptor{Name: "fixture", Instance: "failed", TTLSeconds: 60}},
+		panickingProvider{descriptor: Descriptor{Name: "fixture", Instance: "panic", TTLSeconds: 60}},
+		fixtureProvider{descriptor: Descriptor{Name: "fixture", Instance: "after", TTLSeconds: 60}},
+	}
+	for _, provider := range providers {
+		if err := registry.Register(provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	poster := &recordingPoster{}
+	manager, err := NewManager(registry, poster, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.collect(context.Background())
+	if len(poster.snapshots) != 2 {
+		t.Fatalf("successful provider snapshots = %d, want 2", len(poster.snapshots))
+	}
+	instances := map[string]bool{}
+	for _, snapshot := range poster.snapshots {
+		instances[snapshot.Instance] = true
+	}
+	if !instances["before"] || !instances["after"] {
+		t.Fatalf("successful providers were not both collected: %v", instances)
 	}
 }
 

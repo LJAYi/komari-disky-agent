@@ -35,8 +35,11 @@ jobs:
 
       - name: Test deterministic packages
         run: |
-          go test -race ./extensions/... ./update ./monitoring/... ./protocol/... ./terminal/...
+          go test -race ./cmd ./deploy ./extensions/... ./update ./monitoring/... ./protocol/... ./terminal/...
           go test ./server -run '^Test(Parse|V2|Network|RunTask|BuildTask|Append)'
+
+      - name: Check release scripts
+        run: bash -n scripts/build-target.sh scripts/deploy-release.sh scripts/install-systemd.sh scripts/rollback-release.sh
 
       - name: Build
         run: go build -trimpath ./

@@ -174,6 +174,7 @@ func loadConfiguration() error {
 }
 
 func Execute() {
+	normalizeVersionArgument(os.Args)
 	for i, arg := range os.Args {
 		if arg == "-autoUpdate" || arg == "--autoUpdate" {
 			log.Println("WARNING: The -autoUpdate flag is deprecated in version 0.0.9 and later. Use --disable-auto-update to configure auto-update behavior.")
@@ -194,6 +195,19 @@ func Execute() {
 	}
 }
 
+// normalizeVersionArgument keeps the command compatible with the conventional
+// single-dash and double-dash version forms without maintaining a second
+// formatter. The version subcommand remains the single source of build identity
+// output (version, commit, and build time).
+func normalizeVersionArgument(args []string) {
+	if len(args) != 2 {
+		return
+	}
+	if args[1] == "-version" || args[1] == "--version" {
+		args[1] = "version"
+	}
+}
+
 func init() {
 	flags.SnapshotInterval = 30
 	flags.SnapshotTimeout = 10
@@ -211,6 +225,8 @@ func init() {
 	flags.WSLTTLSeconds = 90
 	flags.SlurmInstance = "local"
 	flags.SlurmTTLSeconds = 90
+	flags.NVIDIAInstance = "local"
+	flags.NVIDIATTLSeconds = 90
 	RootCmd.PersistentFlags().StringVarP(&flags.Token, "token", "t", "", "API token")
 	//RootCmd.MarkPersistentFlagRequired("token")
 	RootCmd.PersistentFlags().StringVarP(&flags.Endpoint, "endpoint", "e", "", "API endpoint")
@@ -290,6 +306,18 @@ func init() {
 	RootCmd.PersistentFlags().BoolVar(&flags.SlurmSSHInsecureHostKey, "slurm-ssh-insecure-host-key", false, "Disable Slurm SSH host key verification")
 	RootCmd.PersistentFlags().IntVar(&flags.SlurmSSHTimeout, "slurm-ssh-timeout", 10, "Slurm SSH timeout in seconds")
 	RootCmd.PersistentFlags().IntVar(&flags.SlurmSSHTTLSeconds, "slurm-ssh-ttl", 90, "Slurm SSH snapshot TTL in seconds")
+	RootCmd.PersistentFlags().BoolVar(&flags.NVIDIAEnabled, "nvidia", false, "Enable local NVIDIA GPU extension discovery")
+	RootCmd.PersistentFlags().StringVar(&flags.NVIDIAInstance, "nvidia-instance", "local", "Stable NVIDIA provider instance name")
+	RootCmd.PersistentFlags().IntVar(&flags.NVIDIATTLSeconds, "nvidia-ttl", 90, "NVIDIA snapshot TTL in seconds")
+	RootCmd.PersistentFlags().BoolVar(&flags.NVIDIASSHEnabled, "nvidia-ssh", false, "Enable NVIDIA GPU discovery over SSH")
+	RootCmd.PersistentFlags().StringVar(&flags.NVIDIASSHInstance, "nvidia-ssh-instance", "remote", "Stable NVIDIA SSH provider instance name")
+	RootCmd.PersistentFlags().StringVar(&flags.NVIDIASSHAddress, "nvidia-ssh-address", "", "NVIDIA host SSH address in host:port form")
+	RootCmd.PersistentFlags().StringVar(&flags.NVIDIASSHUser, "nvidia-ssh-user", "", "NVIDIA host SSH user")
+	RootCmd.PersistentFlags().StringVar(&flags.NVIDIASSHPrivateKeyPath, "nvidia-ssh-private-key", "", "NVIDIA host SSH private key path")
+	RootCmd.PersistentFlags().StringVar(&flags.NVIDIASSHHostKey, "nvidia-ssh-host-key", "", "Expected NVIDIA host SSH SHA256 host key fingerprint")
+	RootCmd.PersistentFlags().BoolVar(&flags.NVIDIASSHInsecureHostKey, "nvidia-ssh-insecure-host-key", false, "Disable NVIDIA host SSH host key verification")
+	RootCmd.PersistentFlags().IntVar(&flags.NVIDIASSHTimeout, "nvidia-ssh-timeout", 10, "NVIDIA host SSH timeout in seconds")
+	RootCmd.PersistentFlags().IntVar(&flags.NVIDIASSHTTLSeconds, "nvidia-ssh-ttl", 90, "NVIDIA SSH snapshot TTL in seconds")
 	RootCmd.PersistentFlags().ParseErrorsWhitelist.UnknownFlags = true
 }
 

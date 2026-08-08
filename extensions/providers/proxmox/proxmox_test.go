@@ -135,3 +135,28 @@ func TestRequiresTokenAndSecureRemoteEndpoint(t *testing.T) {
 		t.Fatal("expected insecure endpoint error")
 	}
 }
+
+func TestOptionalInventoryFailureDoesNotDiscardNodeAndGuests(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/cluster/resources":
+			fmt.Fprint(w, `{"data":[{"id":"node/pve","type":"node","node":"pve","status":"online"},{"id":"qemu/105","type":"qemu","node":"pve","name":"gpu-node","vmid":105,"status":"running"}]}`)
+		case "/api2/json/nodes/pve/status":
+			fmt.Fprint(w, `{"data":{"cpuinfo":{"model":"AMD EPYC 9354","cpus":128,"cores":64,"sockets":2}}}`)
+		default:
+			http.Error(w, "fixture optional API unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	provider, err := New(Config{Endpoint: server.URL, TokenID: "id", TokenSecret: "secret", IncludeStopped: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := provider.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Resources) != 2 || len(payload.Relationships) != 1 {
+		t.Fatalf("optional inventory failure discarded core topology: resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
+	}
+}

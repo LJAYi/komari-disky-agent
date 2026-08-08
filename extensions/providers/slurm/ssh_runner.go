@@ -37,8 +37,8 @@ func slurmSSHCommand(name string, args []string) (string, error) {
 	switch signature {
 	case "sinfo\x00--noheader\x00-o\x00%P|%a|%D|%T|%C|%G":
 		return "sinfo --noheader -o '%P|%a|%D|%T|%C|%G'", nil
-	case "squeue\x00--noheader\x00-o\x00%i|%P|%u|%T|%M|%D|%R|%b":
-		return "squeue --noheader -o '%i|%P|%u|%T|%M|%D|%R|%b'", nil
+	case "squeue\x00--noheader\x00-o\x00%i|%j|%P|%u|%T|%M|%D|%R|%b":
+		return "squeue --noheader -o '%i|%j|%P|%u|%T|%M|%D|%R|%b'", nil
 	case "scontrol\x00show\x00node\x00-o":
 		return "scontrol show node -o", nil
 	case "systemctl\x00is-active\x00slurmctld":

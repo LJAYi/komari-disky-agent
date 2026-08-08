@@ -25,6 +25,19 @@ with the same token.
 
 ## Release deployment helper
 
+For a first production installation on a Linux systemd host, keep all secrets
+in an absolute-path JSON config and use the transactional installer. It installs
+and enables the hardened service, verifies the release checksum and embedded
+version, and restores the prior unit and binary if startup validation fails:
+
+```bash
+sudo scripts/install-systemd.sh Snapshot-YYMMDDHHMM \
+  --config /opt/komari-disky-agent/config.json
+```
+
+The installed unit uses `Restart=always`, waits for `network-online.target`, and
+is enabled for reboot persistence. The config is restricted to mode `0600`.
+
 For an existing Disky Agent service, `scripts/deploy-release.sh` downloads a
 named GitHub Release, verifies `SHA256SUMS`, checks the embedded build identity,
 validates the configured Providers, and atomically replaces the binary. If the

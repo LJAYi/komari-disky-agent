@@ -73,7 +73,7 @@ func (m *Manager) collect(ctx context.Context) {
 			delete(m.pending, key)
 			continue
 		}
-		payload, err := provider.Collect(ctx)
+		payload, err := collectProvider(ctx, provider)
 		if err != nil {
 			m.logger.Printf("[extensions] provider %s/%s failed: %v", descriptor.Name, descriptor.Instance, err)
 			continue
@@ -110,4 +110,14 @@ func (m *Manager) collect(ctx context.Context) {
 		}
 		m.sequences[key] = snapshot.Sequence
 	}
+}
+
+func collectProvider(ctx context.Context, provider Provider) (payload Payload, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("provider panic: %v", recovered)
+			payload = Payload{}
+		}
+	}()
+	return provider.Collect(ctx)
 }

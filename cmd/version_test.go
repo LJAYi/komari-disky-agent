@@ -30,3 +30,21 @@ func TestVersionCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeVersionArgument(t *testing.T) {
+	for _, alias := range []string{"-version", "--version"} {
+		args := []string{"komari-disky-agent", alias}
+		normalizeVersionArgument(args)
+		if args[1] != "version" {
+			t.Fatalf("alias %q normalized to %q", alias, args[1])
+		}
+	}
+}
+
+func TestNormalizeVersionArgumentDoesNotRewriteNormalStartup(t *testing.T) {
+	args := []string{"komari-disky-agent", "--endpoint", "https://example.com"}
+	normalizeVersionArgument(args)
+	if args[1] != "--endpoint" {
+		t.Fatalf("normal startup argument was rewritten to %q", args[1])
+	}
+}

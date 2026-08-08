@@ -59,8 +59,9 @@ disabled with `--disable-extensions` or `DISKY_DISABLE_EXTENSIONS=true`.
 Run `komari-disky-agent capabilities` to inspect the standard Agent and
 enabled provider capabilities.
 
-Run `komari-disky-agent version` to inspect the embedded release version,
-source commit, and deterministic build time before or after deployment.
+Run `komari-disky-agent version` (or the conventional `-version`/`--version`
+alias) to inspect the embedded release version, source commit, and deterministic
+build time before or after deployment.
 
 ## Docker Provider
 

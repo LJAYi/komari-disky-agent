@@ -33,6 +33,7 @@ command -v systemctl >/dev/null
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
+  loongarch64|loong64) ARCH=loong64 ;;
   i386|i686) ARCH=386 ;;
   armv7l|armv6l) ARCH=arm ;;
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;

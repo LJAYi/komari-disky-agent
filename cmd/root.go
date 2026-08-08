@@ -174,6 +174,7 @@ func loadConfiguration() error {
 }
 
 func Execute() {
+	normalizeVersionArgument(os.Args)
 	for i, arg := range os.Args {
 		if arg == "-autoUpdate" || arg == "--autoUpdate" {
 			log.Println("WARNING: The -autoUpdate flag is deprecated in version 0.0.9 and later. Use --disable-auto-update to configure auto-update behavior.")
@@ -191,6 +192,19 @@ func Execute() {
 	if err := RootCmd.Execute(); err != nil {
 		log.Println(err)
 		os.Exit(1)
+	}
+}
+
+// normalizeVersionArgument keeps the command compatible with the conventional
+// single-dash and double-dash version forms without maintaining a second
+// formatter. The version subcommand remains the single source of build identity
+// output (version, commit, and build time).
+func normalizeVersionArgument(args []string) {
+	if len(args) != 2 {
+		return
+	}
+	if args[1] == "-version" || args[1] == "--version" {
+		args[1] = "version"
 	}
 }
 

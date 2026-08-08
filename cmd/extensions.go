@@ -6,6 +6,7 @@ import (
 
 	"github.com/komari-monitor/komari-agent/extensions"
 	dockerprovider "github.com/komari-monitor/komari-agent/extensions/providers/docker"
+	nvidiaprovider "github.com/komari-monitor/komari-agent/extensions/providers/nvidia"
 	proxmoxprovider "github.com/komari-monitor/komari-agent/extensions/providers/proxmox"
 	slurmprovider "github.com/komari-monitor/komari-agent/extensions/providers/slurm"
 	wslprovider "github.com/komari-monitor/komari-agent/extensions/providers/wsl"
@@ -42,6 +43,57 @@ func configureExtensionProviders() error {
 		if err := configureSlurmSSHProvider(); err != nil {
 			return err
 		}
+	}
+	if flags.NVIDIAEnabled {
+		if err := configureNVIDIAProvider(); err != nil {
+			return err
+		}
+	}
+	if flags.NVIDIASSHEnabled {
+		if err := configureNVIDIASSHProvider(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func configureNVIDIAProvider() error {
+	if flags.NVIDIATTLSeconds <= 0 {
+		return fmt.Errorf("NVIDIA TTL must be positive")
+	}
+	provider, err := nvidiaprovider.New(nvidiaprovider.Config{Instance: flags.NVIDIAInstance, TTLSeconds: uint32(flags.NVIDIATTLSeconds)})
+	if err != nil {
+		return fmt.Errorf("configure NVIDIA extension provider: %w", err)
+	}
+	if err := extensions.DefaultRegistry.Register(provider); err != nil {
+		return fmt.Errorf("register NVIDIA extension provider: %w", err)
+	}
+	return nil
+}
+
+func configureNVIDIASSHProvider() error {
+	if flags.NVIDIASSHTTLSeconds <= 0 || flags.NVIDIASSHTimeout <= 0 {
+		return fmt.Errorf("NVIDIA SSH TTL and timeout must be positive")
+	}
+	runner, err := nvidiaprovider.NewSSHRunner(sshx.Config{
+		Address: flags.NVIDIASSHAddress, User: flags.NVIDIASSHUser,
+		PrivateKeyPath: flags.NVIDIASSHPrivateKeyPath, PrivateKeyPassphrase: flags.NVIDIASSHKeyPassphrase,
+		Password: flags.NVIDIASSHPassword, HostKeyFingerprint: flags.NVIDIASSHHostKey,
+		InsecureIgnoreHostKey: flags.NVIDIASSHInsecureHostKey, Timeout: time.Duration(flags.NVIDIASSHTimeout) * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+	provider, err := nvidiaprovider.New(nvidiaprovider.Config{
+		Instance: flags.NVIDIASSHInstance, TTLSeconds: uint32(flags.NVIDIASSHTTLSeconds), Runner: runner,
+		ParentProvider: flags.NVIDIASSHParentProvider, ParentInstance: flags.NVIDIASSHParentInstance,
+		ParentResourceID: flags.NVIDIASSHParentResource,
+	})
+	if err != nil {
+		return fmt.Errorf("configure NVIDIA SSH extension provider: %w", err)
+	}
+	if err := extensions.DefaultRegistry.Register(provider); err != nil {
+		return fmt.Errorf("register NVIDIA SSH extension provider: %w", err)
 	}
 	return nil
 }

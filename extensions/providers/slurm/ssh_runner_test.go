@@ -36,3 +36,13 @@ func TestSlurmSSHRunnerAllowsOnlyKnownServices(t *testing.T) {
 		t.Fatalf("unexpected result: %q %v", command, err)
 	}
 }
+
+func TestSlurmSSHRunnerAllowsJobNameQuery(t *testing.T) {
+	command, err := slurmSSHCommand("squeue", []string{"--noheader", "-o", "%i|%j|%P|%u|%T|%M|%D|%R|%b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command != "squeue --noheader -o '%i|%j|%P|%u|%T|%M|%D|%R|%b'" {
+		t.Fatalf("command = %q", command)
+	}
+}

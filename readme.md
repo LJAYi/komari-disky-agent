@@ -126,6 +126,22 @@ class and does not invalidate the node and guest snapshot. A read-only token
 may need `Sys.Audit` in addition to the permissions already used for guest
 discovery.
 
+For running QEMU guests, the Provider automatically uses QGA `get-fsinfo` when
+available. This supplies guest-visible filesystem totals, used bytes, and the
+mountpoint array. When QGA is unavailable, QEMU disk usage is reported as
+unknown instead of combining allocated virtual-disk capacity with a misleading
+zero. The last valid QGA filesystem sample is retained for 60 seconds across a
+transient failure.
+
+Enable `--proxmox-qga-memory` (or `"proxmox_qga_memory": true`) to replace the
+PVE/QEMU process-memory view with guest memory. The command is fixed by the
+Agent: `/bin/cat /proc/meminfo` on Linux and a read-only
+`Win32_OperatingSystem` query on Windows. This requires
+`VM.GuestAgent.Unrestricted` only on the selected VM paths for both the backing
+user and its API token. The last valid guest-memory sample is retained for 60
+seconds; without a valid sample, the Agent leaves memory unknown rather than
+falling back to an incompatible PVE value.
+
 ## Windows WSL Provider
 
 Enable `--wsl` on the Windows Agent. Discovery reads the current user's WSL
@@ -180,6 +196,14 @@ Example PVE plus remote WSL configuration:
 The SSH user must be the Windows user that owns the WSL registrations. The
 Provider only reads that user's registry and `wsl.exe --list --running`; it
 never invokes or starts a distribution.
+
+Set `"wsl_ssh_collect_metrics": true` (or `--wsl-ssh-metrics`) when the site
+dashboard should show CPU, memory, root-disk, network, and uptime for running
+WSL distributions. This opt-in mode enters only distributions returned by
+`wsl.exe --list --running`; stopped distributions remain discovery-only. A
+distribution that exits in the narrow interval between the running-state check
+and the probe can be started by WSL, which is why metrics are disabled by
+default. Local Windows Agents can use `wsl_collect_metrics` / `--wsl-metrics`.
 
 Example PVE plus remote Slurm configuration:
 

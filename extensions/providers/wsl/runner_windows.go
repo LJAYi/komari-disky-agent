@@ -7,10 +7,16 @@ import (
 	"os/exec"
 )
 
-type powershellRunner struct{}
+type powershellRunner struct{ script string }
 
-func platformRunner() Runner { return powershellRunner{} }
+func platformRunner(collectMetrics bool) Runner {
+	script := DiscoveryPowerShellScript
+	if collectMetrics {
+		script = MetricsPowerShellScript
+	}
+	return powershellRunner{script: script}
+}
 
-func (powershellRunner) Run(ctx context.Context) ([]byte, error) {
-	return exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", DiscoveryPowerShellScript).Output()
+func (r powershellRunner) Run(ctx context.Context) ([]byte, error) {
+	return exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", r.script).Output()
 }

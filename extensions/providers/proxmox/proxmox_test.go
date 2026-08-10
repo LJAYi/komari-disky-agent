@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,6 +29,18 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"cpuinfo":{"model":"AMD EPYC 9354","cpus":128,"cores":64,"sockets":2},"pveversion":"pve-manager/9.0","kversion":"6.14"}}`)
 		case "/api2/json/nodes/pve-a/qemu/105/agent/get-osinfo":
 			fmt.Fprint(w, `{"data":{"result":{"pretty-name":"Ubuntu 24.04","version":"24.04","kernel-release":"6.8","machine":"x86_64"}}}`)
+		case "/api2/json/nodes/pve-a/qemu/105/agent/get-fsinfo":
+			fmt.Fprint(w, `{"data":{"result":[{"name":"/dev/sda1","mountpoint":"/","type":"ext4","total-bytes":1000,"used-bytes":400,"disk":[{"dev":"/dev/sda1"}]},{"name":"tmpfs","mountpoint":"/run","type":"tmpfs","total-bytes":200,"used-bytes":10}]}}`)
+		case "/api2/json/nodes/pve-a/qemu/105/agent/exec":
+			if r.Method != http.MethodPost || r.FormValue("command") != "/bin/cat" {
+				t.Fatalf("unexpected QGA exec request: method=%s command=%q", r.Method, r.Form["command"])
+			}
+			fmt.Fprint(w, `{"data":{"pid":7}}`)
+		case "/api2/json/nodes/pve-a/qemu/105/agent/exec-status":
+			if r.URL.Query().Get("pid") != "7" {
+				t.Fatalf("unexpected QGA pid: %q", r.URL.Query().Get("pid"))
+			}
+			fmt.Fprint(w, `{"data":{"exited":1,"exitcode":0,"out-data":"MemTotal: 1000 kB\nMemAvailable: 250 kB\nSwapTotal: 100 kB\nSwapFree: 80 kB\n"}}`)
 		case "/api2/json/nodes/pve-a/storage":
 			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","type":"zfspool","content":"images,rootdir","active":1,"enabled":1,"shared":0,"total":1000,"used":400,"avail":600}]}`)
 		case "/api2/json/nodes/pve-a/disks/list":
@@ -45,7 +58,7 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider, err := New(Config{Endpoint: server.URL, TokenID: "user@pam!disky", TokenSecret: "secret", IncludeStopped: true, Timeout: time.Second})
+	provider, err := New(Config{Endpoint: server.URL, TokenID: "user@pam!disky", TokenSecret: "secret", IncludeStopped: true, Timeout: time.Second, CollectGuestMemory: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +70,11 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 		t.Fatalf("resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
 	}
 	resources := map[string]map[string]json.RawMessage{}
+	metrics := map[string]map[string]float64{}
 	statuses := map[string]string{}
 	for _, resource := range payload.Resources {
 		resources[resource.ID] = resource.Attributes
+		metrics[resource.ID] = resource.Metrics
 		statuses[resource.ID] = resource.Status
 	}
 	if _, ok := resources["proxmox.node:pve-a"]; !ok {
@@ -70,6 +85,24 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	}
 	if got := string(resources["proxmox.qemu:105"]["os"]); got != `"Ubuntu 24.04"` {
 		t.Fatalf("qemu os = %s", got)
+	}
+	if got := metrics["proxmox.qemu:105"]["disk.used_bytes"]; got != 400 {
+		t.Fatalf("qemu disk used = %v", got)
+	}
+	if got := metrics["proxmox.qemu:105"]["disk.total_bytes"]; got != 1000 {
+		t.Fatalf("qemu disk total = %v", got)
+	}
+	if got := metrics["proxmox.qemu:105"]["memory.used_bytes"]; got != 750*1024 {
+		t.Fatalf("qemu guest memory used = %v", got)
+	}
+	if got := string(resources["proxmox.qemu:105"]["disk_source"]); got != `"qga_get_fsinfo"` {
+		t.Fatalf("qemu disk source = %s", got)
+	}
+	if got := string(resources["proxmox.qemu:105"]["memory_source"]); got != `"qga_guest"` {
+		t.Fatalf("qemu memory source = %s", got)
+	}
+	if got := string(resources["proxmox.qemu:105"]["mountpoints"]); !strings.Contains(got, `"mountpoint":"/"`) || strings.Contains(got, "tmpfs") {
+		t.Fatalf("qemu mountpoints = %s", got)
 	}
 	if got := string(resources["proxmox.node:pve-a"]["cpu_sockets"]); got != "2" {
 		t.Fatalf("cpu sockets = %s", got)
@@ -158,5 +191,47 @@ func TestOptionalInventoryFailureDoesNotDiscardNodeAndGuests(t *testing.T) {
 	}
 	if len(payload.Resources) != 2 || len(payload.Relationships) != 1 {
 		t.Fatalf("optional inventory failure discarded core topology: resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
+	}
+	for _, resource := range payload.Resources {
+		if resource.Type == "proxmox.qemu" {
+			if _, ok := resource.Metrics["disk.used_bytes"]; ok {
+				t.Fatalf("QEMU disk usage fell back to the misleading PVE zero: %#v", resource.Metrics)
+			}
+		}
+	}
+}
+
+func TestGuestEnrichmentCacheExpires(t *testing.T) {
+	provider, err := New(Config{Endpoint: "https://127.0.0.1:8006", TokenID: "id", TokenSecret: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.storeGuestDisk("vm", guestDisk{Total: 100, Used: 40})
+	provider.storeGuestMemory("vm", guestMemory{MemoryTotal: 100, MemoryAvailable: 60})
+	if _, ok := provider.loadGuestDisk("vm"); !ok {
+		t.Fatal("fresh disk cache was unavailable")
+	}
+	if _, ok := provider.loadGuestMemory("vm"); !ok {
+		t.Fatal("fresh memory cache was unavailable")
+	}
+	provider.guestDisk["vm"] = cachedGuestDisk{disk: guestDisk{Total: 100, Used: 40}, savedAt: time.Now().Add(-guestEnrichmentGracePeriod - time.Second)}
+	provider.guestMemory["vm"] = cachedGuestMemory{memory: guestMemory{MemoryTotal: 100, MemoryAvailable: 60}, savedAt: time.Now().Add(-guestEnrichmentGracePeriod - time.Second)}
+	if _, ok := provider.loadGuestDisk("vm"); ok {
+		t.Fatal("expired disk cache remained available")
+	}
+	if _, ok := provider.loadGuestMemory("vm"); ok {
+		t.Fatal("expired memory cache remained available")
+	}
+}
+
+func TestWindowsGuestMemoryUsesFixedReadOnlyCommand(t *testing.T) {
+	command := guestMemoryCommand("Windows 10 Pro")
+	if len(command) != 5 || command[0] != "powershell.exe" || command[1] != "-NoProfile" ||
+		!strings.Contains(command[4], "Win32_OperatingSystem") {
+		t.Fatalf("unexpected Windows QGA command: %#v", command)
+	}
+	memory, err := parseGuestMemory("MemTotal: 1000 kB\r\nMemAvailable: 250 kB\r\nSwapTotal: 0 kB\r\nSwapFree: 0 kB\r\n")
+	if err != nil || memory.MemoryTotal != 1000*1024 || memory.MemoryAvailable != 250*1024 {
+		t.Fatalf("Windows memory parse = %#v, %v", memory, err)
 	}
 }

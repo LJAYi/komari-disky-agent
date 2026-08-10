@@ -78,6 +78,36 @@ func TestCollectAppliesAliasAndParentReference(t *testing.T) {
 	}
 }
 
+func TestCollectPreservesRunningDistributionMetrics(t *testing.T) {
+	provider, err := New(Config{CollectMetrics: true, Runner: fixtureRunner{output: `[{
+		"guid":"ABC","name":"Ubuntu","version":2,"running":true,
+		"metrics":{"cpu.percent":12.5,"memory.used_bytes":2048,"memory.total_bytes":4096,"disk.used_bytes":8192,"disk.total_bytes":16384,"network.rx_bytes":10,"network.tx_bytes":20,"uptime.seconds":30}
+	}]`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := provider.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := payload.Resources[0]
+	if resource.Metrics["cpu.percent"] != 12.5 || resource.Metrics["memory.used_bytes"] != 2048 || resource.Metrics["disk.total_bytes"] != 16384 {
+		t.Fatalf("metrics = %#v", resource.Metrics)
+	}
+	if !contains(provider.Descriptor().Capabilities, "windows.wsl.metrics") {
+		t.Fatalf("capabilities = %v", provider.Descriptor().Capabilities)
+	}
+}
+
+func contains(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
 func TestDiscoveryScriptNeverStartsOrEntersDistribution(t *testing.T) {
 	// The sole wsl.exe call is an inventory query restricted to distributions
 	// that are already running. Internal /proc collection would require -d or
@@ -94,5 +124,18 @@ func TestDiscoveryScriptNeverStartsOrEntersDistribution(t *testing.T) {
 		if strings.Contains(call, forbidden) {
 			t.Fatalf("discovery may start a distribution via %q: %s", forbidden, call)
 		}
+	}
+}
+
+func TestMetricsScriptOnlyProbesRunningDistributions(t *testing.T) {
+	lower := strings.ToLower(MetricsPowerShellScript)
+	if !strings.Contains(lower, "--list --running --quiet") || !strings.Contains(lower, "if ($isrunning)") {
+		t.Fatal("metrics script does not gate probes by running inventory")
+	}
+	if !strings.Contains(lower, "wsl.exe -d $distributionname --exec sh -lc") {
+		t.Fatal("metrics script does not probe the selected running distribution")
+	}
+	if !strings.Contains(lower, "tobase64string") || !strings.Contains(lower, "$probecommand") {
+		t.Fatal("metrics script passes the multiline probe directly through Windows native argument quoting")
 	}
 }

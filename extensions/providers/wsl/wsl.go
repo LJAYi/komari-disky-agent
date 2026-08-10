@@ -25,6 +25,7 @@ type Config struct {
 	ParentProvider   string
 	ParentInstance   string
 	ParentResourceID string
+	CollectMetrics   bool
 }
 
 type Provider struct {
@@ -50,7 +51,7 @@ func New(config Config) (*Provider, error) {
 	}
 	runner := config.Runner
 	if runner == nil {
-		runner = platformRunner()
+		runner = platformRunner(config.CollectMetrics)
 	}
 	if runner == nil {
 		return nil, fmt.Errorf("WSL discovery is available only on Windows")
@@ -59,16 +60,22 @@ func New(config Config) (*Provider, error) {
 }
 
 func (p *Provider) Descriptor() extensions.Descriptor {
+	capabilities := []string{"windows.wsl", "windows.wsl.discovery"}
+	if p.config.CollectMetrics {
+		capabilities = append(capabilities, "windows.wsl.metrics")
+	}
 	return extensions.Descriptor{Name: "windows_wsl", Instance: p.config.Instance, TTLSeconds: p.config.TTLSeconds,
-		Capabilities: []string{"windows.wsl", "windows.wsl.discovery"}}
+		Capabilities: capabilities}
 }
 
 type distribution struct {
-	GUID       string `json:"guid"`
-	Name       string `json:"name"`
-	Version    int    `json:"version"`
-	DefaultUID uint32 `json:"default_uid"`
-	Running    bool   `json:"running"`
+	GUID        string             `json:"guid"`
+	Name        string             `json:"name"`
+	Version     int                `json:"version"`
+	DefaultUID  uint32             `json:"default_uid"`
+	Running     bool               `json:"running"`
+	Metrics     map[string]float64 `json:"metrics"`
+	MetricError string             `json:"metric_error"`
 }
 
 func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
@@ -98,13 +105,16 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 			"distribution_guid": guid, "distribution_name": distro.Name,
 			"wsl_version": distro.Version, "default_uid": distro.DefaultUID,
 		}
+		if strings.TrimSpace(distro.MetricError) != "" {
+			attributes["metrics_error"] = distro.MetricError
+		}
 		if p.config.ParentResourceID != "" {
 			attributes["parent_resource_id"] = p.config.ParentResourceID
 			attributes["parent_provider"] = p.config.ParentProvider
 			attributes["parent_provider_instance"] = p.config.ParentInstance
 		}
 		resources = append(resources, extensions.Resource{ID: "windows.wsl:" + guid, Type: "windows.wsl", Name: name, Status: status,
-			Attributes: rawMap(attributes)})
+			Attributes: rawMap(attributes), Metrics: distro.Metrics})
 	}
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 	return extensions.Payload{Resources: resources, Relationships: []extensions.Relationship{}}, nil

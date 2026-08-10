@@ -2,4 +2,4 @@
 
 package wsl
 
-func platformRunner() Runner { return nil }
+func platformRunner(bool) Runner { return nil }

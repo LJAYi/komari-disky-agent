@@ -29,6 +29,7 @@ const (
 	defaultEndpoint   = "unix:///var/run/docker.sock"
 	monitorLabel      = "komari.disky.monitor"
 	exportLabelPrefix = "komari.disky.label."
+	swarmStackLabel   = "com.docker.stack.namespace"
 )
 
 type Config struct {
@@ -263,12 +264,10 @@ type swarmNode struct {
 		Index uint64 `json:"Index"`
 	} `json:"Version"`
 	Spec struct {
-		Annotations struct {
-			Name   string            `json:"Name"`
-			Labels map[string]string `json:"Labels"`
-		} `json:"Annotations"`
-		Role         string `json:"Role"`
-		Availability string `json:"Availability"`
+		Name         string            `json:"Name"`
+		Labels       map[string]string `json:"Labels"`
+		Role         string            `json:"Role"`
+		Availability string            `json:"Availability"`
 	} `json:"Spec"`
 	Description struct {
 		Hostname string `json:"Hostname"`
@@ -298,10 +297,8 @@ type swarmService struct {
 		Index uint64 `json:"Index"`
 	} `json:"Version"`
 	Spec struct {
-		Annotations struct {
-			Name   string            `json:"Name"`
-			Labels map[string]string `json:"Labels"`
-		} `json:"Annotations"`
+		Name         string            `json:"Name"`
+		Labels       map[string]string `json:"Labels"`
 		TaskTemplate struct {
 			ContainerSpec struct {
 				Image string `json:"Image"`
@@ -736,7 +733,7 @@ func (b *snapshotBuilder) addSwarmFromContainers(containers []containerSummary, 
 		containerID := resourceID("docker.container", container.ID)
 		b.addResource(extensions.Resource{
 			ID: serviceResourceID, Type: "docker.swarm.service", Name: serviceName, Status: "active",
-			Attributes: attributes(map[string]any{"service_id": serviceID, "local_view": true}),
+			Labels: safeLabels(labels), Attributes: attributes(map[string]any{"service_id": serviceID, "local_view": true}),
 		})
 		b.addResource(extensions.Resource{
 			ID: taskResourceID, Type: "docker.swarm.task", Name: firstNonEmpty(labels["com.docker.swarm.task.name"], shortID(taskID)),
@@ -745,7 +742,11 @@ func (b *snapshotBuilder) addSwarmFromContainers(containers []containerSummary, 
 				"task_id": taskID, "slot": swarmSlot(labels["com.docker.swarm.task.name"]), "local_view": true,
 			}),
 		})
-		b.addRelationship(b.engineID, serviceResourceID, "observes", nil)
+		if stackName := strings.TrimSpace(labels[swarmStackLabel]); stackName != "" {
+			b.addSwarmStack(stackName, "label", "active", labels, serviceResourceID, nil)
+		} else {
+			b.addRelationship(b.engineID, serviceResourceID, "observes", nil)
+		}
 		b.addRelationship(serviceResourceID, taskResourceID, "owns", nil)
 		if localNodeID != "" {
 			b.addRelationship(resourceID("docker.swarm.node", localNodeID), taskResourceID, "runs", nil)
@@ -771,12 +772,13 @@ func (b *snapshotBuilder) addSwarmAPI(nodes []swarmNode, services []swarmService
 			attrs["manager_address"] = node.ManagerStatus.Addr
 		}
 		b.addResource(extensions.Resource{
-			ID: id, Type: "docker.swarm.node", Name: firstNonEmpty(node.Description.Hostname, node.Spec.Annotations.Name, shortID(node.ID)),
-			Status: node.Status.State, Labels: safeLabels(node.Spec.Annotations.Labels), Attributes: attributes(attrs),
+			ID: id, Type: "docker.swarm.node", Name: firstNonEmpty(node.Description.Hostname, node.Spec.Name, shortID(node.ID)),
+			Status: node.Status.State, Labels: safeLabels(node.Spec.Labels), Attributes: attributes(attrs),
 		})
 		b.addRelationship(b.engineID, id, "observes", nil)
 	}
 
+	stackAssignments := swarmStackAssignments(services)
 	sort.Slice(services, func(i, j int) bool { return services[i].ID < services[j].ID })
 	for _, service := range services {
 		id := resourceID("docker.swarm.service", service.ID)
@@ -818,10 +820,14 @@ func (b *snapshotBuilder) addSwarmAPI(nodes []swarmNode, services []swarmService
 			}
 		}
 		b.addResource(extensions.Resource{
-			ID: id, Type: "docker.swarm.service", Name: firstNonEmpty(service.Spec.Annotations.Name, shortID(service.ID)),
-			Status: status, Labels: safeLabels(service.Spec.Annotations.Labels), Attributes: attributes(attrs), Metrics: metrics,
+			ID: id, Type: "docker.swarm.service", Name: firstNonEmpty(service.Spec.Name, shortID(service.ID)),
+			Status: status, Labels: safeLabels(service.Spec.Labels), Attributes: attributes(attrs), Metrics: metrics,
 		})
-		b.addRelationship(b.engineID, id, "observes", nil)
+		if stack, ok := stackAssignments[service.ID]; ok {
+			b.addSwarmStack(stack.Name, stack.Method, status, service.Spec.Labels, id, metrics)
+		} else {
+			b.addRelationship(b.engineID, id, "observes", nil)
+		}
 	}
 
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
@@ -855,6 +861,100 @@ func (b *snapshotBuilder) addSwarmAPI(nodes []swarmNode, services []swarmService
 			}
 		}
 	}
+}
+
+type swarmStackAssignment struct {
+	Name   string
+	Method string
+}
+
+func swarmStackAssignments(services []swarmService) map[string]swarmStackAssignment {
+	result := make(map[string]swarmStackAssignment)
+	serviceNames := make(map[string]struct{}, len(services))
+	underscoreCounts := make(map[string]int)
+	for _, service := range services {
+		name := strings.TrimSpace(service.Spec.Name)
+		if name != "" {
+			serviceNames[name] = struct{}{}
+			if root, _, ok := strings.Cut(name, "_"); ok && root != "" {
+				underscoreCounts[root]++
+			}
+		}
+		if stack := strings.TrimSpace(service.Spec.Labels[swarmStackLabel]); stack != "" {
+			result[service.ID] = swarmStackAssignment{Name: stack, Method: "label"}
+		}
+	}
+
+	inferredRoots := make(map[string]struct{})
+	for _, service := range services {
+		if _, assigned := result[service.ID]; assigned {
+			continue
+		}
+		name := strings.TrimSpace(service.Spec.Name)
+		if root, _, ok := strings.Cut(name, "_"); ok && root != "" && underscoreCounts[root] >= 2 {
+			result[service.ID] = swarmStackAssignment{Name: root, Method: "service_name_prefix"}
+			inferredRoots[root] = struct{}{}
+			continue
+		}
+		best := ""
+		for candidate := range serviceNames {
+			if candidate != name && strings.HasPrefix(name, candidate+"-") && len(candidate) > len(best) {
+				best = candidate
+			}
+		}
+		if best != "" {
+			result[service.ID] = swarmStackAssignment{Name: best, Method: "service_name_root"}
+			inferredRoots[best] = struct{}{}
+		}
+	}
+	for _, service := range services {
+		if _, assigned := result[service.ID]; assigned {
+			continue
+		}
+		if _, root := inferredRoots[strings.TrimSpace(service.Spec.Name)]; root {
+			result[service.ID] = swarmStackAssignment{Name: service.Spec.Name, Method: "service_name_root"}
+		}
+	}
+	return result
+}
+
+func (b *snapshotBuilder) addSwarmStack(name, method, serviceStatus string, labels map[string]string, serviceID string, serviceMetrics map[string]float64) {
+	stackID := resourceID("docker.swarm.stack", name)
+	stack := b.resources[stackID]
+	stack.ID, stack.Type, stack.Name = stackID, "docker.swarm.stack", name
+	stack.Status = aggregateSwarmStackStatus(stack.Status, serviceStatus)
+	stack.Labels = safeLabels(labels)
+	stack.Attributes = attributes(map[string]any{"stack_namespace": name, "grouping_method": method})
+	if stack.Metrics == nil {
+		stack.Metrics = map[string]float64{}
+	}
+	stack.Metrics["services.total"]++
+	stack.Metrics["tasks.running"] += serviceMetrics["tasks.running"]
+	stack.Metrics["tasks.desired"] += serviceMetrics["tasks.desired"]
+	b.addResource(stack)
+	b.addRelationship(b.engineID, stackID, "contains", nil)
+	b.addRelationship(stackID, serviceID, "contains", nil)
+}
+
+func aggregateSwarmStackStatus(existing, current string) string {
+	rank := func(status string) int {
+		switch status {
+		case "unavailable":
+			return 4
+		case "degraded":
+			return 3
+		case "active":
+			return 2
+		case "scaled_down":
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(current) >= rank(existing) {
+		return current
+	}
+	return existing
 }
 
 func (b *snapshotBuilder) addResource(resource extensions.Resource) {
@@ -1042,7 +1142,7 @@ func safeLabels(labels map[string]string) map[string]string {
 		switch key {
 		case "com.docker.compose.project", "com.docker.compose.service", "com.docker.compose.container-number",
 			"com.docker.compose.oneoff", "com.docker.swarm.service.id", "com.docker.swarm.service.name",
-			"com.docker.swarm.task.id", "com.docker.swarm.task.name", monitorLabel:
+			"com.docker.swarm.task.id", "com.docker.swarm.task.name", swarmStackLabel, monitorLabel:
 			copy[key] = value
 		}
 	}

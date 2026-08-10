@@ -17,6 +17,7 @@ type sshCommandClient interface {
 
 type sshRunner struct {
 	client sshCommandClient
+	script string
 }
 
 func NewSSHRunner(config sshx.Config) (Runner, error) {
@@ -24,11 +25,23 @@ func NewSSHRunner(config sshx.Config) (Runner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure Windows WSL SSH transport: %w", err)
 	}
-	return &sshRunner{client: client}, nil
+	return &sshRunner{client: client, script: DiscoveryPowerShellScript}, nil
+}
+
+func NewSSHMetricsRunner(config sshx.Config) (Runner, error) {
+	client, err := sshx.New(config)
+	if err != nil {
+		return nil, fmt.Errorf("configure Windows WSL SSH transport: %w", err)
+	}
+	return &sshRunner{client: client, script: MetricsPowerShellScript}, nil
 }
 
 func (r *sshRunner) Run(ctx context.Context) ([]byte, error) {
-	command := "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + encodePowerShell(DiscoveryPowerShellScript)
+	script := r.script
+	if script == "" {
+		script = DiscoveryPowerShellScript
+	}
+	command := "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + encodePowerShell(script)
 	output, runErr := r.client.Run(ctx, command)
 	jsonOutput, extractErr := extractJSONArray(output)
 	if extractErr == nil {

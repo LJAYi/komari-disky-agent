@@ -55,9 +55,11 @@ type Config struct {
 	ProxmoxTTLSeconds        int               `json:"proxmox_ttl_seconds" env:"DISKY_PROXMOX_TTL_SECONDS"`         // Proxmox 快照 TTL
 	ProxmoxTimeout           int               `json:"proxmox_timeout" env:"DISKY_PROXMOX_TIMEOUT"`                 // Proxmox API 超时，单位秒
 	ProxmoxTLSInsecure       bool              `json:"proxmox_tls_insecure" env:"DISKY_PROXMOX_TLS_INSECURE"`       // 跳过本地 PVE 证书验证
+	ProxmoxQGAMemory         bool              `json:"proxmox_qga_memory" env:"DISKY_PROXMOX_QGA_MEMORY"`           // 通过 QGA 读取访客系统真实内存
 	WSLEnabled               bool              `json:"wsl_enabled" env:"DISKY_WSL_ENABLED"`                         // 启用 Windows WSL 发行版发现
 	WSLInstance              string            `json:"wsl_instance" env:"DISKY_WSL_INSTANCE"`                       // Provider scope 内稳定实例名
 	WSLTTLSeconds            int               `json:"wsl_ttl_seconds" env:"DISKY_WSL_TTL_SECONDS"`                 // WSL 快照 TTL
+	WSLCollectMetrics        bool              `json:"wsl_collect_metrics" env:"DISKY_WSL_COLLECT_METRICS"`         // 采集已运行 WSL 的内部指标
 	WSLNames                 map[string]string `json:"wsl_names" env:"DISKY_WSL_NAMES"`
 	WSLSSHEnabled            bool              `json:"wsl_ssh_enabled" env:"DISKY_WSL_SSH_ENABLED"`
 	WSLSSHInstance           string            `json:"wsl_ssh_instance" env:"DISKY_WSL_SSH_INSTANCE"`
@@ -70,6 +72,7 @@ type Config struct {
 	WSLSSHInsecureHostKey    bool              `json:"wsl_ssh_insecure_host_key" env:"DISKY_WSL_SSH_INSECURE_HOST_KEY"`
 	WSLSSHTimeout            int               `json:"wsl_ssh_timeout" env:"DISKY_WSL_SSH_TIMEOUT"`
 	WSLSSHTTLSeconds         int               `json:"wsl_ssh_ttl_seconds" env:"DISKY_WSL_SSH_TTL_SECONDS"`
+	WSLSSHCollectMetrics     bool              `json:"wsl_ssh_collect_metrics" env:"DISKY_WSL_SSH_COLLECT_METRICS"`
 	WSLSSHNames              map[string]string `json:"wsl_ssh_names" env:"DISKY_WSL_SSH_NAMES"`
 	WSLSSHParentProvider     string            `json:"wsl_ssh_parent_provider" env:"DISKY_WSL_SSH_PARENT_PROVIDER"`
 	WSLSSHParentInstance     string            `json:"wsl_ssh_parent_instance" env:"DISKY_WSL_SSH_PARENT_INSTANCE"`

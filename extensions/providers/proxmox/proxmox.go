@@ -15,12 +15,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/komari-monitor/komari-agent/extensions"
 )
 
-const maxResponseBytes = 16 << 20
+const (
+	maxResponseBytes           = 16 << 20
+	guestEnrichmentGracePeriod = time.Minute
+)
 
 type Config struct {
 	Instance           string
@@ -31,12 +35,16 @@ type Config struct {
 	TTLSeconds         uint32
 	Timeout            time.Duration
 	InsecureSkipVerify bool
+	CollectGuestMemory bool
 }
 
 type Provider struct {
-	config Config
-	base   *url.URL
-	http   *http.Client
+	config      Config
+	base        *url.URL
+	http        *http.Client
+	cacheMu     sync.RWMutex
+	guestMemory map[string]cachedGuestMemory
+	guestDisk   map[string]cachedGuestDisk
 }
 
 func New(config Config) (*Provider, error) {
@@ -64,7 +72,8 @@ func New(config Config) (*Provider, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: config.InsecureSkipVerify} //nolint:gosec // explicit option for local PVE certificates
-	return &Provider{config: config, base: base, http: &http.Client{Timeout: config.Timeout, Transport: transport}}, nil
+	return &Provider{config: config, base: base, http: &http.Client{Timeout: config.Timeout, Transport: transport},
+		guestMemory: make(map[string]cachedGuestMemory), guestDisk: make(map[string]cachedGuestDisk)}, nil
 }
 
 func (p *Provider) Descriptor() extensions.Descriptor {
@@ -117,6 +126,62 @@ type guestOSResponse struct {
 			Machine       string `json:"machine"`
 		} `json:"result"`
 	} `json:"data"`
+}
+
+type guestFilesystemResponse struct {
+	Data struct {
+		Result []guestFilesystem `json:"result"`
+	} `json:"data"`
+}
+
+type guestFilesystem struct {
+	Name       string `json:"name"`
+	Mountpoint string `json:"mountpoint"`
+	Type       string `json:"type"`
+	TotalBytes int64  `json:"total-bytes"`
+	UsedBytes  int64  `json:"used-bytes"`
+	Disks      []struct {
+		Device string `json:"dev"`
+		Serial string `json:"serial"`
+	} `json:"disk"`
+}
+
+type guestDisk struct {
+	Total  int64
+	Used   int64
+	Mounts []map[string]any
+}
+
+type cachedGuestDisk struct {
+	disk    guestDisk
+	savedAt time.Time
+}
+
+type guestExecResponse struct {
+	Data struct {
+		PID int `json:"pid"`
+	} `json:"data"`
+}
+
+type guestExecStatusResponse struct {
+	Data struct {
+		Exited    int    `json:"exited"`
+		ExitCode  int    `json:"exitcode"`
+		OutData   string `json:"out-data"`
+		Truncated int    `json:"out-truncated"`
+	} `json:"data"`
+}
+
+type guestMemory struct {
+	MemoryTotal     int64
+	MemoryAvailable int64
+	SwapTotal       int64
+	SwapFree        int64
+}
+
+type cachedGuestMemory struct {
+	memory  guestMemory
+	savedAt time.Time
 }
 
 type storageResponse struct {
@@ -301,8 +366,14 @@ func (p *Provider) resource(ctx context.Context, item resource) extensions.Resou
 		id = "proxmox." + kind + ":" + strconv.Itoa(item.VMID)
 		name = firstNonEmpty(item.Name, kind+"-"+strconv.Itoa(item.VMID))
 	}
-	attributes := rawMap(map[string]any{"node": item.Node, "vmid": item.VMID, "resource_type": kind,
-		"max_cpu": item.MaxCPU, "max_memory_bytes": item.MaxMem, "max_disk_bytes": item.MaxDisk, "uptime_seconds": item.Uptime})
+	attributeValues := map[string]any{"node": item.Node, "vmid": item.VMID, "resource_type": kind,
+		"max_cpu": item.MaxCPU, "max_memory_bytes": item.MaxMem, "max_disk_bytes": item.MaxDisk, "uptime_seconds": item.Uptime}
+	metrics := map[string]float64{"cpu.ratio": item.CPU, "memory.used_bytes": float64(item.Mem),
+		"network.rx_bytes": float64(item.NetIn), "network.tx_bytes": float64(item.NetOut)}
+	if kind != "qemu" {
+		metrics["disk.used_bytes"] = float64(item.Disk)
+	}
+	attributes := rawMap(attributeValues)
 	if kind == "node" {
 		var status nodeStatusResponse
 		node := firstNonEmpty(item.Node, item.Name, strings.TrimPrefix(item.ID, "node/"))
@@ -317,14 +388,210 @@ func (p *Provider) resource(ctx context.Context, item resource) extensions.Resou
 		var osInfo guestOSResponse
 		path := fmt.Sprintf("/api2/json/nodes/%s/qemu/%d/agent/get-osinfo", url.PathEscape(item.Node), item.VMID)
 		if p.getJSON(ctx, path, &osInfo) == nil {
-			attributes = mergeRaw(attributes, rawMap(map[string]any{"os": firstNonEmpty(osInfo.Data.Result.PrettyName, osInfo.Data.Result.Name),
+			attributeValues["os"] = firstNonEmpty(osInfo.Data.Result.PrettyName, osInfo.Data.Result.Name)
+			attributes = mergeRaw(attributes, rawMap(map[string]any{"os": attributeValues["os"],
 				"os_version": osInfo.Data.Result.Version, "architecture": osInfo.Data.Result.Machine,
 				"kernel": osInfo.Data.Result.KernelRelease}))
 		}
+		key := "proxmox.qemu:" + strconv.Itoa(item.VMID)
+		var filesystems guestFilesystemResponse
+		fsPath := fmt.Sprintf("/api2/json/nodes/%s/qemu/%d/agent/get-fsinfo", url.PathEscape(item.Node), item.VMID)
+		if p.getJSON(ctx, fsPath, &filesystems) == nil {
+			if disk, err := summarizeGuestFilesystems(filesystems.Data.Result); err == nil {
+				p.storeGuestDisk(key, disk)
+				applyGuestDisk(metrics, attributeValues, disk, false)
+			} else if disk, ok := p.loadGuestDisk(key); ok {
+				applyGuestDisk(metrics, attributeValues, disk, true)
+			}
+		} else if disk, ok := p.loadGuestDisk(key); ok {
+			applyGuestDisk(metrics, attributeValues, disk, true)
+		}
+		if _, ok := attributeValues["disk_source"]; !ok {
+			attributeValues["disk_source"] = "unavailable"
+		}
+
+		if p.config.CollectGuestMemory {
+			osName, _ := attributeValues["os"].(string)
+			if memory, err := p.collectGuestMemory(ctx, item.Node, item.VMID, osName); err == nil {
+				p.storeGuestMemory(key, memory)
+				applyGuestMemory(metrics, attributeValues, memory, false)
+			} else if memory, ok := p.loadGuestMemory(key); ok {
+				applyGuestMemory(metrics, attributeValues, memory, true)
+			} else {
+				delete(metrics, "memory.used_bytes")
+				delete(attributeValues, "max_memory_bytes")
+				attributeValues["memory_source"] = "qga_unavailable"
+			}
+		} else {
+			attributeValues["memory_source"] = "pve_process"
+		}
+		attributes = mergeRaw(attributes, rawMap(attributeValues))
 	}
 	return extensions.Resource{ID: id, Type: "proxmox." + kind, Name: name, Status: normalizeStatus(item.Status), Attributes: attributes,
-		Metrics: map[string]float64{"cpu.ratio": item.CPU, "memory.used_bytes": float64(item.Mem), "disk.used_bytes": float64(item.Disk),
-			"network.rx_bytes": float64(item.NetIn), "network.tx_bytes": float64(item.NetOut)}}
+		Metrics: metrics}
+}
+
+func summarizeGuestFilesystems(filesystems []guestFilesystem) (guestDisk, error) {
+	seen := make(map[string]struct{})
+	var disk guestDisk
+	for _, filesystem := range filesystems {
+		if filesystem.TotalBytes <= 0 || filesystem.UsedBytes < 0 || filesystem.UsedBytes > filesystem.TotalBytes {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(filesystem.Type)) {
+		case "squashfs", "iso9660", "udf", "tmpfs", "devtmpfs":
+			continue
+		}
+		key := firstNonEmpty(strings.TrimSpace(filesystem.Name), strings.TrimSpace(filesystem.Mountpoint))
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		device := ""
+		if len(filesystem.Disks) > 0 {
+			device = firstNonEmpty(filesystem.Disks[0].Device, filesystem.Disks[0].Serial)
+		}
+		disk.Total += filesystem.TotalBytes
+		disk.Used += filesystem.UsedBytes
+		disk.Mounts = append(disk.Mounts, map[string]any{
+			"name": filesystem.Name, "mountpoint": firstNonEmpty(filesystem.Mountpoint, filesystem.Name),
+			"filesystem": filesystem.Type, "device": device, "total_bytes": filesystem.TotalBytes, "used_bytes": filesystem.UsedBytes,
+		})
+	}
+	if disk.Total <= 0 || disk.Used < 0 || disk.Used > disk.Total {
+		return guestDisk{}, fmt.Errorf("QGA filesystem response contains no usable filesystems")
+	}
+	return disk, nil
+}
+
+func applyGuestDisk(metrics map[string]float64, attributes map[string]any, disk guestDisk, cached bool) {
+	metrics["disk.used_bytes"] = float64(disk.Used)
+	metrics["disk.total_bytes"] = float64(disk.Total)
+	attributes["max_disk_bytes"] = disk.Total
+	attributes["mountpoints"] = disk.Mounts
+	attributes["disk_source"] = "qga_get_fsinfo"
+	if cached {
+		attributes["disk_source"] = "qga_get_fsinfo_cached"
+	}
+}
+
+func (p *Provider) collectGuestMemory(ctx context.Context, node string, vmid int, osName string) (guestMemory, error) {
+	path := fmt.Sprintf("/api2/json/nodes/%s/qemu/%d/agent/exec", url.PathEscape(node), vmid)
+	form := url.Values{"command": guestMemoryCommand(osName)}
+	var started guestExecResponse
+	if err := p.postFormJSON(ctx, path, form, &started); err != nil {
+		return guestMemory{}, fmt.Errorf("start QGA memory command: %w", err)
+	}
+	if started.Data.PID <= 0 {
+		return guestMemory{}, fmt.Errorf("start QGA memory command: missing pid")
+	}
+	statusPath := fmt.Sprintf("/api2/json/nodes/%s/qemu/%d/agent/exec-status?pid=%d", url.PathEscape(node), vmid, started.Data.PID)
+	for attempt := 0; attempt < 10; attempt++ {
+		var status guestExecStatusResponse
+		if err := p.getJSON(ctx, statusPath, &status); err != nil {
+			return guestMemory{}, fmt.Errorf("read QGA memory command: %w", err)
+		}
+		if status.Data.Exited != 0 {
+			if status.Data.ExitCode != 0 {
+				return guestMemory{}, fmt.Errorf("QGA memory command exited with status %d", status.Data.ExitCode)
+			}
+			if status.Data.Truncated != 0 {
+				return guestMemory{}, fmt.Errorf("QGA memory output was truncated")
+			}
+			return parseGuestMemory(status.Data.OutData)
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return guestMemory{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return guestMemory{}, fmt.Errorf("QGA memory command timed out")
+}
+
+func guestMemoryCommand(osName string) []string {
+	if strings.Contains(strings.ToLower(osName), "windows") {
+		command := `$os=Get-CimInstance Win32_OperatingSystem; Write-Output ("MemTotal: {0} kB` + "`n" + `MemAvailable: {1} kB` + "`n" + `SwapTotal: 0 kB` + "`n" + `SwapFree: 0 kB" -f $os.TotalVisibleMemorySize,$os.FreePhysicalMemory)`
+		return []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command}
+	}
+	return []string{"/bin/cat", "/proc/meminfo"}
+}
+
+func parseGuestMemory(contents string) (guestMemory, error) {
+	values := make(map[string]int64)
+	present := make(map[string]bool)
+	for _, line := range strings.Split(strings.ReplaceAll(contents, "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		key := strings.TrimSuffix(fields[0], ":")
+		switch key {
+		case "MemTotal", "MemAvailable", "SwapTotal", "SwapFree":
+			value, err := strconv.ParseInt(fields[1], 10, 64)
+			if err != nil || value < 0 {
+				return guestMemory{}, fmt.Errorf("invalid %s value", key)
+			}
+			values[key] = value * 1024
+			present[key] = true
+		}
+	}
+	if !present["MemTotal"] || !present["MemAvailable"] || values["MemTotal"] <= 0 {
+		return guestMemory{}, fmt.Errorf("QGA memory output is missing required fields")
+	}
+	if values["MemAvailable"] > values["MemTotal"] {
+		return guestMemory{}, fmt.Errorf("QGA memory available exceeds total")
+	}
+	if present["SwapTotal"] != present["SwapFree"] || values["SwapFree"] > values["SwapTotal"] {
+		return guestMemory{}, fmt.Errorf("QGA swap output is inconsistent")
+	}
+	return guestMemory{MemoryTotal: values["MemTotal"], MemoryAvailable: values["MemAvailable"],
+		SwapTotal: values["SwapTotal"], SwapFree: values["SwapFree"]}, nil
+}
+
+func applyGuestMemory(metrics map[string]float64, attributes map[string]any, memory guestMemory, cached bool) {
+	metrics["memory.used_bytes"] = float64(memory.MemoryTotal - memory.MemoryAvailable)
+	metrics["memory.total_bytes"] = float64(memory.MemoryTotal)
+	if memory.SwapTotal > 0 {
+		metrics["swap.used_bytes"] = float64(memory.SwapTotal - memory.SwapFree)
+		metrics["swap.total_bytes"] = float64(memory.SwapTotal)
+	}
+	attributes["max_memory_bytes"] = memory.MemoryTotal
+	attributes["memory_source"] = "qga_guest"
+	if cached {
+		attributes["memory_source"] = "qga_guest_cached"
+	}
+}
+
+func (p *Provider) storeGuestDisk(key string, disk guestDisk) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	p.guestDisk[key] = cachedGuestDisk{disk: disk, savedAt: time.Now()}
+}
+
+func (p *Provider) loadGuestDisk(key string) (guestDisk, bool) {
+	p.cacheMu.RLock()
+	defer p.cacheMu.RUnlock()
+	cached, ok := p.guestDisk[key]
+	return cached.disk, ok && time.Since(cached.savedAt) <= guestEnrichmentGracePeriod
+}
+
+func (p *Provider) storeGuestMemory(key string, memory guestMemory) {
+	p.cacheMu.Lock()
+	defer p.cacheMu.Unlock()
+	p.guestMemory[key] = cachedGuestMemory{memory: memory, savedAt: time.Now()}
+}
+
+func (p *Provider) loadGuestMemory(key string) (guestMemory, bool) {
+	p.cacheMu.RLock()
+	defer p.cacheMu.RUnlock()
+	cached, ok := p.guestMemory[key]
+	return cached.memory, ok && time.Since(cached.savedAt) <= guestEnrichmentGracePeriod
 }
 
 func (p *Provider) getJSON(ctx context.Context, path string, target any) error {
@@ -339,6 +606,26 @@ func (p *Provider) getJSON(ctx context.Context, path string, target any) error {
 	if err != nil {
 		return err
 	}
+	return p.doJSON(req, target)
+}
+
+func (p *Provider) postFormJSON(ctx context.Context, path string, form url.Values, target any) error {
+	u := *p.base
+	relative, err := url.Parse(path)
+	if err != nil {
+		return fmt.Errorf("invalid Proxmox API path: %w", err)
+	}
+	u.Path = strings.TrimRight(p.base.Path, "/") + relative.Path
+	u.RawQuery = relative.RawQuery
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return p.doJSON(req, target)
+}
+
+func (p *Provider) doJSON(req *http.Request, target any) error {
 	req.Header.Set("Authorization", "PVEAPIToken="+p.config.TokenID+"="+p.config.TokenSecret)
 	resp, err := p.http.Do(req)
 	if err != nil {

@@ -54,3 +54,23 @@ func TestSSHRunnerRejectsMissingJSON(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestSSHMetricsRunnerUsesMetricsScript(t *testing.T) {
+	client := &fakeWSLSSHClient{output: []byte(`[]`)}
+	runner := &sshRunner{client: client, script: MetricsPowerShellScript}
+	if _, err := runner.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Fields(client.command)
+	encoded, err := base64.StdEncoding.DecodeString(parts[len(parts)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := make([]uint16, len(encoded)/2)
+	for i := range units {
+		units[i] = uint16(encoded[i*2]) | uint16(encoded[i*2+1])<<8
+	}
+	if got := string(utf16.Decode(units)); got != MetricsPowerShellScript {
+		t.Fatal("metrics script mismatch")
+	}
+}

@@ -27,7 +27,7 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 			fmt.Fprint(w, `[
                   {"Id":"plain-container","Names":["/redis"],"Image":"redis:7","ImageID":"sha256:redis","Created":10,"State":"running","Status":"Up","Labels":{}},
                   {"Id":"compose-container","Names":["/demo-web-1"],"Image":"nginx:latest","ImageID":"sha256:nginx","Created":11,"State":"running","Status":"Up","Labels":{"com.docker.compose.project":"demo","com.docker.compose.service":"web","com.docker.compose.container-number":"1","com.docker.compose.project.working_dir":"/private/demo","com.docker.compose.project.config_files":"/private/demo/compose.yml"}},
-                  {"Id":"swarm-container","Names":["/api.2.task"],"Image":"api:v1","ImageID":"sha256:api","Created":12,"State":"running","Status":"Up","Labels":{"com.docker.swarm.service.id":"service-1","com.docker.swarm.service.name":"api","com.docker.swarm.task.id":"task-1","com.docker.swarm.task.name":"api.2.task-1"}}
+                  {"Id":"swarm-container","Names":["/api.2.task"],"Image":"api:v1","ImageID":"sha256:api","Created":12,"State":"running","Status":"Up","Labels":{"com.docker.swarm.service.id":"service-1","com.docker.swarm.service.name":"api","com.docker.swarm.task.id":"task-1","com.docker.swarm.task.name":"api.2.task-1","com.docker.stack.namespace":"demo-stack"}}
                 ]`)
 		case "/containers/plain-container/json":
 			fmt.Fprint(w, `{"Name":"/redis","RestartCount":2,"Config":{"Hostname":"redis"},"State":{"StartedAt":"2026-08-07T00:00:00Z","Health":{"Status":"healthy","FailingStreak":0}},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[{"Type":"volume","Name":"redis-data","Source":"/var/lib/docker/volumes/redis-data/_data","Destination":"/data","Driver":"local","Mode":"z","RW":true}],"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"127.0.0.1","HostPort":"6379"}]},"Networks":{"bridge":{"NetworkID":"network-1","IPAddress":"172.17.0.2","Gateway":"172.17.0.1","MacAddress":"02:42:ac:11:00:02"}}}}`)
@@ -47,12 +47,12 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 		case "/system/df":
 			fmt.Fprint(w, `{"LayersSize":3000,"BuildCache":[{"Size":400,"InUse":false},{"Size":100,"InUse":true}]}`)
 		case "/nodes":
-			fmt.Fprint(w, `[{"ID":"node-1","Version":{"Index":2},"Spec":{"Annotations":{"Name":"node-a","Labels":{"zone":"a"}},"Role":"manager","Availability":"active"},"Description":{"Hostname":"node-a","Platform":{"Architecture":"x86_64","OS":"linux"},"Engine":{"EngineVersion":"28.0.0"}},"Status":{"State":"ready","Addr":"10.0.0.1"},"ManagerStatus":{"Leader":true,"Reachability":"reachable","Addr":"10.0.0.1:2377"}}]`)
+			fmt.Fprint(w, `[{"ID":"node-1","Version":{"Index":2},"Spec":{"Name":"node-a","Labels":{"zone":"a"},"Role":"manager","Availability":"active"},"Description":{"Hostname":"node-a","Platform":{"Architecture":"x86_64","OS":"linux"},"Engine":{"EngineVersion":"28.0.0"}},"Status":{"State":"ready","Addr":"10.0.0.1"},"ManagerStatus":{"Leader":true,"Reachability":"reachable","Addr":"10.0.0.1:2377"}}]`)
 		case "/services":
 			if r.URL.Query().Get("status") != "true" {
 				t.Errorf("status query = %q", r.URL.Query().Get("status"))
 			}
-			fmt.Fprint(w, `[{"ID":"service-1","Version":{"Index":3},"Spec":{"Annotations":{"Name":"api","Labels":{"team":"platform"}},"TaskTemplate":{"ContainerSpec":{"Image":"api:v1"}},"Mode":{"Replicated":{"Replicas":2}}},"UpdateStatus":{"State":"completed","Message":"update completed"},"ServiceStatus":{"RunningTasks":1,"DesiredTasks":2}}]`)
+			fmt.Fprint(w, `[{"ID":"service-1","Version":{"Index":3},"Spec":{"Name":"api","Labels":{"team":"platform","com.docker.stack.namespace":"demo-stack"},"TaskTemplate":{"ContainerSpec":{"Image":"api:v1"}},"Mode":{"Replicated":{"Replicas":2}}},"UpdateStatus":{"State":"completed","Message":"update completed"},"ServiceStatus":{"RunningTasks":1,"DesiredTasks":2}}]`)
 		case "/tasks":
 			fmt.Fprint(w, `[{"ID":"task-1","ServiceID":"service-1","NodeID":"node-1","Slot":2,"Version":{"Index":4},"DesiredState":"running","Status":{"State":"running","ContainerStatus":{"ContainerID":"swarm-container"}},"Spec":{"ContainerSpec":{"Image":"api:v1"}}}]`)
 		default:
@@ -81,6 +81,7 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 		"docker.compose.project:demo",
 		"docker.compose.service:demo:web",
 		"docker.swarm.node:node-1",
+		"docker.swarm.stack:demo-stack",
 		"docker.swarm.service:service-1",
 		"docker.swarm.task:task-1",
 		"docker.image:redis",
@@ -101,6 +102,10 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 	if got := string(service.Attributes["update_state"]); got != `"completed"` {
 		t.Fatalf("service update state = %s", got)
 	}
+	stack := resources["docker.swarm.stack:demo-stack"]
+	if stack.Status != "degraded" || stack.Metrics["services.total"] != 1 || stack.Metrics["tasks.running"] != 1 {
+		t.Fatalf("unexpected stack summary: %#v", stack)
+	}
 	container := resources["docker.container:plain-container"]
 	if container.Metrics["cpu.percent"] != 80 || container.Metrics["memory.used_bytes"] != 800 || container.Metrics["network.rx_bytes"] != 10 {
 		t.Fatalf("unexpected container metrics: %#v", container.Metrics)
@@ -120,6 +125,8 @@ func TestCollectEngineContainersComposeAndSwarm(t *testing.T) {
 	}
 	assertRelationship(t, payload.Relationships, "docker.compose.project:demo", "docker.compose.service:demo:web", "contains")
 	assertRelationship(t, payload.Relationships, "docker.compose.service:demo:web", "docker.container:compose-container", "instance")
+	assertRelationship(t, payload.Relationships, "docker.engine:engine-id", "docker.swarm.stack:demo-stack", "contains")
+	assertRelationship(t, payload.Relationships, "docker.swarm.stack:demo-stack", "docker.swarm.service:service-1", "contains")
 	assertRelationship(t, payload.Relationships, "docker.swarm.service:service-1", "docker.swarm.task:task-1", "owns")
 	assertRelationship(t, payload.Relationships, "docker.swarm.node:node-1", "docker.swarm.task:task-1", "runs")
 	assertRelationship(t, payload.Relationships, "docker.swarm.task:task-1", "docker.container:swarm-container", "realized_by")
@@ -150,7 +157,7 @@ func TestWorkerBuildsLocalSwarmTopologyFromContainerLabels(t *testing.T) {
 		case "/info":
 			fmt.Fprint(w, `{"ID":"worker-engine","Name":"worker-a","Swarm":{"NodeID":"worker-node","NodeAddr":"10.0.0.2","LocalNodeState":"active","ControlAvailable":false}}`)
 		case "/containers/json":
-			fmt.Fprint(w, `[{"Id":"container-1","Names":["/api.3.task"],"Image":"api:v1","State":"running","Labels":{"com.docker.swarm.service.id":"service-1","com.docker.swarm.service.name":"api","com.docker.swarm.task.id":"task-1","com.docker.swarm.task.name":"api.3.task-1"}}]`)
+			fmt.Fprint(w, `[{"Id":"container-1","Names":["/api.3.task"],"Image":"api:v1","State":"running","Labels":{"com.docker.swarm.service.id":"service-1","com.docker.swarm.service.name":"api","com.docker.swarm.task.id":"task-1","com.docker.swarm.task.name":"api.3.task-1","com.docker.stack.namespace":"demo-stack"}}]`)
 		case "/nodes", "/services", "/tasks":
 			t.Fatalf("worker must not request manager endpoint %s", r.URL.Path)
 		default:
@@ -167,12 +174,28 @@ func TestWorkerBuildsLocalSwarmTopologyFromContainerLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	resources := byID(payload.Resources)
-	for _, id := range []string{"docker.swarm.node:worker-node", "docker.swarm.service:service-1", "docker.swarm.task:task-1"} {
+	for _, id := range []string{"docker.swarm.node:worker-node", "docker.swarm.stack:demo-stack", "docker.swarm.service:service-1", "docker.swarm.task:task-1"} {
 		if _, ok := resources[id]; !ok {
 			t.Errorf("missing worker resource %q", id)
 		}
 	}
 	assertRelationship(t, payload.Relationships, "docker.swarm.node:worker-node", "docker.swarm.task:task-1", "runs")
+	assertRelationship(t, payload.Relationships, "docker.swarm.stack:demo-stack", "docker.swarm.service:service-1", "contains")
+}
+
+func TestSwarmStackAssignmentsInferDokployServiceFamily(t *testing.T) {
+	services := make([]swarmService, 3)
+	for index, name := range []string{"dokploy-postgres", "dokploy-redis", "dokploy"} {
+		services[index].ID = name + "-id"
+		services[index].Spec.Name = name
+	}
+	assignments := swarmStackAssignments(services)
+	for _, service := range services {
+		assignment, ok := assignments[service.ID]
+		if !ok || assignment.Name != "dokploy" || assignment.Method != "service_name_root" {
+			t.Fatalf("assignment for %s = %#v", service.ID, assignment)
+		}
+	}
 }
 
 func TestContainerSelectionAndSafeEndpoint(t *testing.T) {
@@ -199,12 +222,13 @@ func TestSafeLabelsRequireExplicitExport(t *testing.T) {
 	labels := safeLabels(map[string]string{
 		"com.example.secret":         "do-not-export",
 		"com.docker.compose.project": "demo",
+		"com.docker.stack.namespace": "demo-stack",
 		"komari.disky.label.site":    "lab-a",
 	})
 	if _, exists := labels["com.example.secret"]; exists {
 		t.Fatal("arbitrary Docker label was exported")
 	}
-	if labels["com.docker.compose.project"] != "demo" || labels["site"] != "lab-a" {
+	if labels["com.docker.compose.project"] != "demo" || labels["com.docker.stack.namespace"] != "demo-stack" || labels["site"] != "lab-a" {
 		t.Fatalf("safe labels = %#v", labels)
 	}
 }

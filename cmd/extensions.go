@@ -102,18 +102,26 @@ func configureWSLSSHProvider() error {
 	if flags.WSLSSHTTLSeconds <= 0 || flags.WSLSSHTimeout <= 0 {
 		return fmt.Errorf("Windows WSL SSH TTL and timeout must be positive")
 	}
-	runner, err := wslprovider.NewSSHRunner(sshx.Config{
+	sshConfig := sshx.Config{
 		Address: flags.WSLSSHAddress, User: flags.WSLSSHUser,
 		PrivateKeyPath: flags.WSLSSHPrivateKeyPath, PrivateKeyPassphrase: flags.WSLSSHKeyPassphrase,
 		Password: flags.WSLSSHPassword, HostKeyFingerprint: flags.WSLSSHHostKey,
 		InsecureIgnoreHostKey: flags.WSLSSHInsecureHostKey, Timeout: time.Duration(flags.WSLSSHTimeout) * time.Second,
-	})
+	}
+	var runner wslprovider.Runner
+	var err error
+	if flags.WSLSSHCollectMetrics {
+		runner, err = wslprovider.NewSSHMetricsRunner(sshConfig)
+	} else {
+		runner, err = wslprovider.NewSSHRunner(sshConfig)
+	}
 	if err != nil {
 		return err
 	}
 	provider, err := wslprovider.New(wslprovider.Config{
 		Instance: flags.WSLSSHInstance, TTLSeconds: uint32(flags.WSLSSHTTLSeconds), Runner: runner,
-		Names: flags.WSLSSHNames, ParentProvider: flags.WSLSSHParentProvider,
+		CollectMetrics: flags.WSLSSHCollectMetrics,
+		Names:          flags.WSLSSHNames, ParentProvider: flags.WSLSSHParentProvider,
 		ParentInstance: flags.WSLSSHParentInstance, ParentResourceID: flags.WSLSSHParentResource,
 	})
 	if err != nil {
@@ -172,6 +180,7 @@ func configureWSLProvider() error {
 	}
 	provider, err := wslprovider.New(wslprovider.Config{
 		Instance: flags.WSLInstance, TTLSeconds: uint32(flags.WSLTTLSeconds), Names: flags.WSLNames,
+		CollectMetrics: flags.WSLCollectMetrics,
 	})
 	if err != nil {
 		return fmt.Errorf("configure WSL extension provider: %w", err)
@@ -217,6 +226,7 @@ func configureProxmoxProvider() error {
 		TokenID: flags.ProxmoxTokenID, TokenSecret: flags.ProxmoxTokenSecret,
 		IncludeStopped: flags.ProxmoxIncludeStopped, TTLSeconds: uint32(flags.ProxmoxTTLSeconds),
 		Timeout: time.Duration(flags.ProxmoxTimeout) * time.Second, InsecureSkipVerify: flags.ProxmoxTLSInsecure,
+		CollectGuestMemory: flags.ProxmoxQGAMemory,
 	})
 	if err != nil {
 		return fmt.Errorf("configure Proxmox extension provider: %w", err)

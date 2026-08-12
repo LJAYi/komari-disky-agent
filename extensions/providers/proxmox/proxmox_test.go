@@ -9,7 +9,18 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/komari-monitor/komari-agent/extensions"
 )
+
+type fixtureSMARTCTLRunner struct {
+	output []byte
+	err    error
+}
+
+func (runner fixtureSMARTCTLRunner) Run(_ context.Context, _ string) ([]byte, error) {
+	return runner.output, runner.err
+}
 
 func TestCollectTopologyAndEnrichment(t *testing.T) {
 	t.Helper()
@@ -29,6 +40,10 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"cpuinfo":{"model":"AMD EPYC 9354","cpus":128,"cores":64,"sockets":2},"pveversion":"pve-manager/9.0","kversion":"6.14"}}`)
 		case "/api2/json/nodes/pve-a/qemu/105/agent/get-osinfo":
 			fmt.Fprint(w, `{"data":{"result":{"pretty-name":"Ubuntu 24.04","version":"24.04","kernel-release":"6.8","machine":"x86_64"}}}`)
+		case "/api2/json/nodes/pve-a/qemu/105/config":
+			fmt.Fprint(w, `{"data":{"ostype":"l26","arch":"x86_64","scsi0":"local-zfs:vm-105-disk-0,size=80G","virtio0":"/dev/sda","net0":"virtio=52:54:00:12:34:56,bridge=vmbr0,tag=31"}}`)
+		case "/api2/json/nodes/pve-a/lxc/106/config":
+			fmt.Fprint(w, `{"data":{"ostype":"debian","arch":"amd64","rootfs":"local-zfs:subvol-106-disk-0,size=8G","net0":"name=eth0,bridge=vmbr0,hwaddr=52:54:00:65:43:21,tag=32"}}`)
 		case "/api2/json/nodes/pve-a/qemu/105/agent/get-fsinfo":
 			fmt.Fprint(w, `{"data":{"result":[{"name":"/dev/sda1","mountpoint":"/","type":"ext4","total-bytes":1000,"used-bytes":400,"disk":[{"dev":"/dev/sda1"}]},{"name":"tmpfs","mountpoint":"/run","type":"tmpfs","total-bytes":200,"used-bytes":10}]}}`)
 		case "/api2/json/nodes/pve-a/qemu/105/agent/exec":
@@ -43,6 +58,8 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 			fmt.Fprint(w, `{"data":{"exited":1,"exitcode":0,"out-data":"MemTotal: 1000 kB\nMemAvailable: 250 kB\nSwapTotal: 100 kB\nSwapFree: 80 kB\n"}}`)
 		case "/api2/json/nodes/pve-a/storage":
 			fmt.Fprint(w, `{"data":[{"storage":"local-zfs","type":"zfspool","content":"images,rootdir","active":1,"enabled":1,"shared":0,"total":1000,"used":400,"avail":600}]}`)
+		case "/api2/json/nodes/pve-a/network":
+			fmt.Fprint(w, `{"data":[{"iface":"vmbr0","type":"bridge","method":"static","cidr":"192.0.2.10/24","gateway":"192.0.2.1","bridge_ports":"eno1 eno2","bridge_vlan_aware":1,"active":1,"autostart":1,"mtu":1500}]}`)
 		case "/api2/json/nodes/pve-a/disks/list":
 			fmt.Fprint(w, `{"data":[{"devpath":"/dev/sda","model":"SSD 1TB","serial":"serial-1","vendor":"ACME","wwn":"wwn-1","type":"ssd","health":"PASSED","used":"ZFS","wearout":3,"size":1000,"gpt":1}]}`)
 		case "/api2/json/nodes/pve-a/disks/smart":
@@ -58,7 +75,8 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	}))
 	defer server.Close()
 
-	provider, err := New(Config{Endpoint: server.URL, TokenID: "user@pam!disky", TokenSecret: "secret", IncludeStopped: true, Timeout: time.Second, CollectGuestMemory: true})
+	provider, err := New(Config{Endpoint: server.URL, TokenID: "user@pam!disky", TokenSecret: "secret", IncludeStopped: true, Timeout: time.Second, CollectGuestMemory: true,
+		SMARTCTLRunner: fixtureSMARTCTLRunner{output: []byte(`{"model_family":"Western Digital Ultrastar DC HC550","model_name":"WUH721816ALE6L4"}`)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +84,9 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Resources) != 6 || len(payload.Relationships) != 5 {
+	if countResources(payload.Resources, "proxmox.node") != 1 || countResources(payload.Resources, "proxmox.qemu") != 1 ||
+		countResources(payload.Resources, "proxmox.lxc") != 1 || countResources(payload.Resources, "proxmox.virtual_disk") != 3 ||
+		countResources(payload.Resources, "proxmox.virtual_nic") != 2 || len(payload.Relationships) != 16 {
 		t.Fatalf("resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
 	}
 	resources := map[string]map[string]json.RawMessage{}
@@ -113,14 +133,35 @@ func TestCollectTopologyAndEnrichment(t *testing.T) {
 	if statuses["proxmox.storage:pve-a:local-zfs"] != "healthy" {
 		t.Fatalf("storage status was not normalized")
 	}
+	if got := string(resources["proxmox.network.interface:pve-a:vmbr0"]["addresses"]); got != `["192.0.2.10/24"]` {
+		t.Fatalf("network addresses = %s", got)
+	}
+	if got := string(resources["proxmox.network.interface:pve-a:vmbr0"]["ports"]); got != `["eno1","eno2"]` {
+		t.Fatalf("network ports = %s", got)
+	}
+	if statuses["proxmox.network.interface:pve-a:vmbr0"] != "online" {
+		t.Fatalf("network status was not normalized")
+	}
 	if got := string(resources["proxmox.physical_disk:pve-a:/dev/sda"]["smart_health"]); got != `"PASSED"` {
 		t.Fatalf("smart health = %s", got)
+	}
+	if got := string(resources["proxmox.physical_disk:pve-a:/dev/sda"]["model_family"]); got != `"Western Digital Ultrastar DC HC550"` {
+		t.Fatalf("model family = %s", got)
+	}
+	if got := string(resources["proxmox.physical_disk:pve-a:/dev/sda"]["vendor"]); got != `"ACME"` {
+		t.Fatalf("clean vendor = %s", got)
 	}
 	if got := string(resources["proxmox.zfs_pool:pve-a:rpool"]["health"]); got != `"ONLINE"` {
 		t.Fatalf("zfs health = %s", got)
 	}
-	if payload.Relationships[0].Source != "proxmox.node:pve-a" {
-		t.Fatalf("relationship = %+v", payload.Relationships[0])
+	foundHost := false
+	for _, relationship := range payload.Relationships {
+		if relationship.Source == "proxmox.node:pve-a" && relationship.Target == "proxmox.qemu:105" && relationship.Type == "hosts" {
+			foundHost = true
+		}
+	}
+	if !foundHost {
+		t.Fatal("missing node-to-guest host relationship")
 	}
 }
 
@@ -135,6 +176,47 @@ func TestResourceIDComponentsMatchPluginIdentifiers(t *testing.T) {
 		if got := resourceIDComponent(input); got != want {
 			t.Errorf("resourceIDComponent(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestSMARTDetailsParseATAAndNVMeSemantics(t *testing.T) {
+	ata := smartResponse{}
+	ata.Data.Attributes = append(ata.Data.Attributes, struct {
+		ID        scalarString `json:"id"`
+		Name      string       `json:"name"`
+		Value     int          `json:"value"`
+		Worst     int          `json:"worst"`
+		Threshold int          `json:"threshold"`
+		Fail      string       `json:"fail"`
+		Raw       string       `json:"raw"`
+	}{Name: "Temperature_Celsius", Raw: "39 (Min/Max 18/51)"})
+	ataMetrics := map[string]float64{}
+	applySMARTDetails(map[string]any{}, ataMetrics, ata)
+	if ataMetrics["temperature.celsius"] != 39 {
+		t.Fatalf("ATA temperature = %v", ataMetrics)
+	}
+
+	nvme := smartResponse{}
+	nvme.Data.Text = "Temperature:                        44 Celsius\nPercentage Used:                   8%\nAvailable Spare:                   100%\nMedia and Data Integrity Errors:   2\nPower On Hours:                    12,345\nCritical Warning:                  0x01\n"
+	attrs := map[string]any{}
+	metrics := map[string]float64{}
+	applySMARTDetails(attrs, metrics, nvme)
+	if metrics["temperature.celsius"] != 44 || metrics["life.remaining_percent"] != 92 || metrics["wear.used_percent"] != 8 || metrics["smart.media_errors"] != 2 || metrics["smart.power_on_hours"] != 12345 || metrics["smart.critical_warning"] != 1 {
+		t.Fatalf("NVMe SMART metrics = %#v", metrics)
+	}
+	if attrs["life_remaining_percent"] != float64(92) {
+		t.Fatalf("life remaining = %#v", attrs)
+	}
+}
+
+func TestDiskVendorCleanup(t *testing.T) {
+	for _, value := range []string{"unknown", " ATA ", "N/A", "none", "-", ""} {
+		if cleaned := cleanDiskVendor(value); cleaned != "" {
+			t.Fatalf("cleanDiskVendor(%q) = %q", value, cleaned)
+		}
+	}
+	if cleaned := cleanDiskVendor("Samsung"); cleaned != "Samsung" {
+		t.Fatalf("meaningful vendor removed: %q", cleaned)
 	}
 }
 
@@ -155,8 +237,35 @@ func TestStoppedGuestsCanBeExcluded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Resources) != 1 {
-		t.Fatalf("resources = %d", len(payload.Resources))
+	if countResources(payload.Resources, "proxmox.node") != 1 || countResources(payload.Resources, "proxmox.lxc") != 0 {
+		t.Fatalf("unexpected core resources: %#v", payload.Resources)
+	}
+}
+
+func TestGuestConfigKeepsDiskButDropsDanglingBackingRelationship(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api2/json/cluster/resources":
+			fmt.Fprint(w, `{"data":[{"id":"node/pve","type":"node","node":"pve","status":"online"},{"id":"qemu/100","type":"qemu","node":"pve","vmid":100,"status":"stopped"}]}`)
+		case "/api2/json/nodes/pve/qemu/100/config":
+			fmt.Fprint(w, `{"data":{"virtio0":"/dev/mapper/passthrough"}}`)
+		default:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	provider, _ := New(Config{Endpoint: server.URL, TokenID: "id", TokenSecret: "secret", IncludeStopped: true})
+	payload, err := provider.Collect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countResources(payload.Resources, "proxmox.virtual_disk") != 1 {
+		t.Fatal("virtual disk was discarded with its missing physical target")
+	}
+	for _, relationship := range payload.Relationships {
+		if relationship.Type == "passes_through" {
+			t.Fatalf("dangling relationship was retained: %+v", relationship)
+		}
 	}
 }
 
@@ -189,8 +298,11 @@ func TestOptionalInventoryFailureDoesNotDiscardNodeAndGuests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Resources) != 2 || len(payload.Relationships) != 1 {
+	if countResources(payload.Resources, "proxmox.node") != 1 || countResources(payload.Resources, "proxmox.qemu") != 1 || len(payload.Relationships) != 1 {
 		t.Fatalf("optional inventory failure discarded core topology: resources=%d relationships=%d", len(payload.Resources), len(payload.Relationships))
+	}
+	if countResources(payload.Resources, "provider.diagnostic") == 0 {
+		t.Fatal("optional inventory failures were not reported")
 	}
 	for _, resource := range payload.Resources {
 		if resource.Type == "proxmox.qemu" {
@@ -199,6 +311,16 @@ func TestOptionalInventoryFailureDoesNotDiscardNodeAndGuests(t *testing.T) {
 			}
 		}
 	}
+}
+
+func countResources(resources []extensions.Resource, kind string) int {
+	count := 0
+	for _, resource := range resources {
+		if resource.Type == kind {
+			count++
+		}
+	}
+	return count
 }
 
 func TestGuestEnrichmentCacheExpires(t *testing.T) {

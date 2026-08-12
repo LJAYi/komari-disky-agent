@@ -254,8 +254,10 @@ type systemDiskUsage struct {
 }
 
 type containerEnrichment struct {
-	inspect *containerInspect
-	stats   *containerStats
+	inspect    *containerInspect
+	stats      *containerStats
+	inspectErr error
+	statsErr   error
 }
 
 type swarmNode struct {
@@ -361,22 +363,39 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 	containers = selectContainers(containers, p.config.RequireMonitorLabel)
 
 	builder := newSnapshotBuilder(info, p.config.Instance)
-	builder.addContainers(containers, p.enrichContainers(ctx, containers))
+	enrichment := p.enrichContainers(ctx, containers)
+	builder.addContainers(containers, enrichment)
+	for _, container := range containers {
+		if detail := enrichment[container.ID]; detail.inspectErr != nil {
+			builder.addDiagnostic("container-inspect", shortID(container.ID), detail.inspectErr)
+		}
+		if detail := enrichment[container.ID]; detail.statsErr != nil {
+			builder.addDiagnostic("container-stats", shortID(container.ID), detail.statsErr)
+		}
+	}
 	var images []imageSummary
-	if p.getJSON(ctx, "/images/json?all=1", &images) == nil {
+	if err := p.getJSON(ctx, "/images/json?all=1", &images); err == nil {
 		builder.addImages(images, containers)
+	} else {
+		builder.addDiagnostic("images", "engine", err)
 	}
 	var volumes volumeList
-	if p.getJSON(ctx, "/volumes", &volumes) == nil {
+	if err := p.getJSON(ctx, "/volumes", &volumes); err == nil {
 		builder.addVolumes(volumes.Volumes)
+	} else {
+		builder.addDiagnostic("volumes", "engine", err)
 	}
 	var networks []networkSummary
-	if p.getJSON(ctx, "/networks", &networks) == nil {
+	if err := p.getJSON(ctx, "/networks", &networks); err == nil {
 		builder.addNetworks(networks)
+	} else {
+		builder.addDiagnostic("networks", "engine", err)
 	}
 	var diskUsage systemDiskUsage
-	if p.getJSON(ctx, "/system/df", &diskUsage) == nil {
+	if err := p.getJSON(ctx, "/system/df", &diskUsage); err == nil {
 		builder.addStorageUsage(diskUsage)
+	} else {
+		builder.addDiagnostic("system-df", "engine", err)
 	}
 	if strings.EqualFold(info.Swarm.LocalNodeState, "active") {
 		if info.Swarm.ControlAvailable {
@@ -412,13 +431,17 @@ func (p *Provider) enrichContainers(ctx context.Context, containers []containerS
 		for container := range jobs {
 			entry := containerEnrichment{}
 			var inspect containerInspect
-			if p.getJSON(ctx, "/containers/"+url.PathEscape(container.ID)+"/json", &inspect) == nil {
+			if err := p.getJSON(ctx, "/containers/"+url.PathEscape(container.ID)+"/json", &inspect); err == nil {
 				entry.inspect = &inspect
+			} else {
+				entry.inspectErr = err
 			}
 			if strings.EqualFold(container.State, "running") {
 				var stats containerStats
-				if p.getJSON(ctx, "/containers/"+url.PathEscape(container.ID)+"/stats?stream=false", &stats) == nil {
+				if err := p.getJSON(ctx, "/containers/"+url.PathEscape(container.ID)+"/stats?stream=false", &stats); err == nil {
 					entry.stats = &stats
+				} else {
+					entry.statsErr = err
 				}
 			}
 			mutex.Lock()
@@ -976,6 +999,16 @@ func (b *snapshotBuilder) addRelationship(source, target, relationshipType strin
 	}
 	key := source + "\x00" + target + "\x00" + relationshipType
 	b.relationships[key] = extensions.Relationship{Source: source, Target: target, Type: relationshipType, Attributes: attrs}
+}
+
+func (b *snapshotBuilder) addDiagnostic(operation, scope string, err error) {
+	message := "unknown collection error"
+	if err != nil {
+		message = err.Error()
+	}
+	id := resourceID("provider.diagnostic", "docker:"+operation+":"+scope)
+	b.addResource(extensions.Resource{ID: id, Type: "provider.diagnostic", Name: "Docker " + operation, Status: "warning",
+		Attributes: attributes(map[string]any{"provider": "docker", "operation": operation, "scope": scope, "message": message})})
 }
 
 func (b *snapshotBuilder) payload() extensions.Payload {

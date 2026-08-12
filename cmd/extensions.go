@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/komari-monitor/komari-agent/extensions"
 	dockerprovider "github.com/komari-monitor/komari-agent/extensions/providers/docker"
+	hardwareprovider "github.com/komari-monitor/komari-agent/extensions/providers/hardware"
 	nvidiaprovider "github.com/komari-monitor/komari-agent/extensions/providers/nvidia"
 	proxmoxprovider "github.com/komari-monitor/komari-agent/extensions/providers/proxmox"
 	slurmprovider "github.com/komari-monitor/komari-agent/extensions/providers/slurm"
@@ -14,6 +16,11 @@ import (
 )
 
 func configureExtensionProviders() error {
+	if flags.HardwareEnabled {
+		if err := configureHardwareProvider(); err != nil {
+			return err
+		}
+	}
 	if flags.DockerEnabled {
 		if err := configureDockerProvider(); err != nil {
 			return err
@@ -53,6 +60,28 @@ func configureExtensionProviders() error {
 		if err := configureNVIDIASSHProvider(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func configureHardwareProvider() error {
+	if flags.HardwareTTLSeconds <= 0 {
+		return fmt.Errorf("hardware TTL must be positive")
+	}
+	config := hardwareprovider.Config{Instance: flags.HardwareInstance, TTLSeconds: uint32(flags.HardwareTTLSeconds), Root: flags.HardwareRoot}
+	if flags.ProxmoxEnabled {
+		if hostname, hostnameErr := os.Hostname(); hostnameErr == nil && hostname != "" {
+			config.ParentProvider = "proxmox"
+			config.ParentInstance = flags.ProxmoxInstance
+			config.ParentResourceID = "proxmox.node:" + hostname
+		}
+	}
+	provider, err := hardwareprovider.New(config)
+	if err != nil {
+		return fmt.Errorf("configure hardware extension provider: %w", err)
+	}
+	if err := extensions.DefaultRegistry.Register(provider); err != nil {
+		return fmt.Errorf("register hardware extension provider: %w", err)
 	}
 	return nil
 }

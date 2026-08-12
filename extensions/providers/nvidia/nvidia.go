@@ -118,16 +118,33 @@ func (p *Provider) parse(output []byte) ([]extensions.Resource, error) {
 			attributes["parent_provider"] = p.config.ParentProvider
 			attributes["parent_provider_instance"] = p.config.ParentInstance
 		}
-		memoryUsed := parseFloat(record[5]) * mib
-		memoryTotal := parseFloat(record[6]) * mib
+		metrics := make(map[string]float64)
+		if value, ok := parseFloatOptional(record[4]); ok {
+			metrics["utilization.percent"] = value
+		}
+		memoryUsed, usedOK := parseFloatOptional(record[5])
+		memoryTotal, totalOK := parseFloatOptional(record[6])
+		if usedOK {
+			metrics["memory.used_bytes"] = memoryUsed * mib
+		}
+		if totalOK {
+			metrics["memory.total_bytes"] = memoryTotal * mib
+		}
+		if usedOK && totalOK {
+			metrics["memory.used_percent"] = ratioPercent(memoryUsed, memoryTotal)
+		}
+		if value, ok := parseFloatOptional(record[7]); ok {
+			metrics["temperature.celsius"] = value
+		}
+		if value, ok := parseFloatOptional(record[8]); ok {
+			metrics["power.draw_watts"] = value
+		}
+		if value, ok := parseFloatOptional(record[9]); ok {
+			metrics["power.limit_watts"] = value
+		}
 		resources = append(resources, extensions.Resource{
 			ID: "nvidia.gpu:" + stableID, Type: "nvidia.gpu", Name: name, Status: "running",
-			Attributes: rawMap(attributes), Metrics: map[string]float64{
-				"utilization.percent": parseFloat(record[4]), "memory.used_bytes": memoryUsed,
-				"memory.total_bytes": memoryTotal, "memory.used_percent": ratioPercent(memoryUsed, memoryTotal),
-				"temperature.celsius": parseFloat(record[7]), "power.draw_watts": parseFloat(record[8]),
-				"power.limit_watts": parseFloat(record[9]),
-			},
+			Attributes: rawMap(attributes), Metrics: metrics,
 		})
 	}
 	if len(resources) == 0 && strings.TrimSpace(string(output)) != "" {
@@ -143,11 +160,16 @@ func unavailable(value string) bool {
 }
 
 func parseFloat(value string) float64 {
-	if unavailable(value) || strings.TrimSpace(value) == "" {
-		return 0
-	}
-	number, _ := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	number, _ := parseFloatOptional(value)
 	return number
+}
+
+func parseFloatOptional(value string) (float64, bool) {
+	if unavailable(value) || strings.TrimSpace(value) == "" {
+		return 0, false
+	}
+	number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	return number, err == nil
 }
 
 func parseInt(value string) int {

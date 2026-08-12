@@ -86,18 +86,23 @@ func TestQueueFailureKeepsPartitionsAndMarksAvailability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Resources) != 2 {
-		t.Fatalf("resources = %d, want partition and cluster", len(payload.Resources))
+	if len(payload.Resources) != 4 {
+		t.Fatalf("resources = %d, want partition, cluster, and two diagnostics", len(payload.Resources))
 	}
+	diagnostics := 0
 	for _, resource := range payload.Resources {
+		if resource.Type == "provider.diagnostic" {
+			diagnostics++
+		}
 		if resource.ID == "slurm.cluster:tju" {
 			if string(resource.Attributes["queue_available"]) != "false" || string(resource.Attributes["gpu_allocation_available"]) != "false" {
 				t.Fatalf("availability attributes = %v", resource.Attributes)
 			}
-			return
 		}
 	}
-	t.Fatal("missing cluster")
+	if diagnostics != 2 {
+		t.Fatalf("diagnostics = %d, want 2", diagnostics)
+	}
 }
 
 func TestUnavailableSlurmIsReported(t *testing.T) {

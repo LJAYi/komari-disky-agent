@@ -52,7 +52,9 @@ func TestCollectPreservesCommaInQuotedModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if payload.Resources[0].Name != "NVIDIA Test, Datacenter" || payload.Resources[0].Metrics["power.draw_watts"] != 0 {
+	_, hasPower := payload.Resources[0].Metrics["power.draw_watts"]
+	_, hasLimit := payload.Resources[0].Metrics["power.limit_watts"]
+	if payload.Resources[0].Name != "NVIDIA Test, Datacenter" || hasPower || hasLimit {
 		t.Fatalf("resource = %+v", payload.Resources[0])
 	}
 }

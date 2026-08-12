@@ -121,15 +121,29 @@ func (p *Provider) Collect(ctx context.Context) (extensions.Payload, error) {
 				"elapsed": strings.TrimSpace(fields[5]), "nodes": parseInt(fields[6]), "reason": strings.TrimSpace(fields[7]), "gres": strings.TrimSpace(fields[8])})})
 			relationships = append(relationships, extensions.Relationship{Source: clusterID, Target: id, Type: "contains"})
 		}
+	} else {
+		resources = append(resources, slurmDiagnostic("queue", queueErr))
 	}
-	configured, allocated, allocationAvailable := p.gpuAllocation(ctx)
+	configured, allocated, allocationErr := p.gpuAllocation(ctx)
+	allocationAvailable := allocationErr == nil
+	if allocationErr != nil {
+		resources = append(resources, slurmDiagnostic("gpu-allocation", allocationErr))
+	}
 	controllerUp := p.serviceActive(ctx, "slurmctld")
 	nodeDaemonUp := p.serviceActive(ctx, "slurmd")
+	clusterMetrics := map[string]float64{}
+	if queueAvailable {
+		clusterMetrics["jobs.running"] = float64(jobsRunning)
+		clusterMetrics["jobs.pending"] = float64(jobsPending)
+		clusterMetrics["jobs.other"] = float64(jobsOther)
+	}
+	if allocationAvailable {
+		clusterMetrics["gpus.configured"] = float64(configured)
+		clusterMetrics["gpus.allocated"] = float64(allocated)
+	}
 	resources = append(resources, extensions.Resource{ID: clusterID, Type: "slurm.cluster", Name: p.config.Instance, Status: "active",
 		Attributes: p.clusterAttributes(map[string]any{"controller_up": controllerUp, "node_daemon_up": nodeDaemonUp,
-			"queue_available": queueAvailable, "gpu_allocation_available": allocationAvailable}), Metrics: map[string]float64{
-			"jobs.running": float64(jobsRunning), "jobs.pending": float64(jobsPending), "jobs.other": float64(jobsOther),
-			"gpus.configured": float64(configured), "gpus.allocated": float64(allocated)}})
+			"queue_available": queueAvailable, "gpu_allocation_available": allocationAvailable}), Metrics: clusterMetrics})
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 	sort.Slice(relationships, func(i, j int) bool { return relationships[i].Target < relationships[j].Target })
 	return extensions.Payload{Resources: resources, Relationships: relationships}, nil
@@ -150,10 +164,10 @@ func (p *Provider) clusterAttributes(values map[string]any) map[string]json.RawM
 var configuredTRES = regexp.MustCompile(`(?:^|\s)CfgTRES=(\S+)`)
 var allocatedTRES = regexp.MustCompile(`(?:^|\s)AllocTRES=(\S+)`)
 
-func (p *Provider) gpuAllocation(ctx context.Context) (int, int, bool) {
+func (p *Provider) gpuAllocation(ctx context.Context) (int, int, error) {
 	output, err := p.runner.Run(ctx, "scontrol", "show", "node", "-o")
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, err
 	}
 	configured, allocated := 0, 0
 	for _, line := range lines(output) {
@@ -164,7 +178,16 @@ func (p *Provider) gpuAllocation(ctx context.Context) (int, int, bool) {
 			allocated += gpuTRESCount(m[1])
 		}
 	}
-	return configured, allocated, true
+	return configured, allocated, nil
+}
+
+func slurmDiagnostic(operation string, err error) extensions.Resource {
+	message := "unknown collection error"
+	if err != nil {
+		message = err.Error()
+	}
+	return extensions.Resource{ID: "provider.diagnostic:slurm:" + operation, Type: "provider.diagnostic", Name: "Slurm " + operation,
+		Status: "warning", Attributes: rawMap(map[string]any{"provider": "slurm", "operation": operation, "message": message})}
 }
 
 func gpuTRESCount(tres string) int {

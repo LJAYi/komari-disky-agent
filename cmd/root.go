@@ -212,6 +212,9 @@ func init() {
 	flags.SnapshotInterval = 30
 	flags.SnapshotTimeout = 10
 	flags.SnapshotMaxRetries = 2
+	flags.HardwareInstance = "local"
+	flags.HardwareTTLSeconds = 90
+	flags.HardwareRoot = "/sys/class/hwmon"
 	flags.DockerEndpoint = "unix:///var/run/docker.sock"
 	flags.DockerInstance = "local"
 	flags.DockerTTLSeconds = 90
@@ -261,6 +264,10 @@ func init() {
 	RootCmd.PersistentFlags().IntVar(&flags.SnapshotInterval, "snapshot-interval", 30, "Extension snapshot interval in seconds")
 	RootCmd.PersistentFlags().IntVar(&flags.SnapshotTimeout, "snapshot-timeout", 10, "Extension snapshot HTTP timeout in seconds")
 	RootCmd.PersistentFlags().IntVar(&flags.SnapshotMaxRetries, "snapshot-max-retries", 2, "Extension snapshot retry count")
+	RootCmd.PersistentFlags().BoolVar(&flags.HardwareEnabled, "hardware", false, "Enable read-only Linux hwmon sensor discovery")
+	RootCmd.PersistentFlags().StringVar(&flags.HardwareInstance, "hardware-instance", "local", "Stable hardware provider instance name")
+	RootCmd.PersistentFlags().IntVar(&flags.HardwareTTLSeconds, "hardware-ttl", 90, "Hardware snapshot TTL in seconds")
+	RootCmd.PersistentFlags().StringVar(&flags.HardwareRoot, "hardware-root", "/sys/class/hwmon", "Linux hwmon root directory")
 	RootCmd.PersistentFlags().BoolVar(&flags.DockerEnabled, "docker", false, "Enable local Docker resource discovery")
 	RootCmd.PersistentFlags().StringVar(&flags.DockerEndpoint, "docker-endpoint", "unix:///var/run/docker.sock", "Docker Engine API endpoint")
 	RootCmd.PersistentFlags().StringVar(&flags.DockerInstance, "docker-instance", "local", "Stable Docker provider instance name")

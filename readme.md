@@ -20,7 +20,7 @@ The upstream project and this fork are distributed under the MIT License; see
 - A snapshot never declares its own Client UUID. The plugin must derive the
   source Client from the authenticated Agent token.
 
-The extension runtime currently includes opt-in Docker, Proxmox, Windows WSL,
+The extension runtime currently includes opt-in hardware, Docker, Proxmox, Windows WSL,
 and Slurm Providers.
 
 ## Basic usage
@@ -106,6 +106,25 @@ For a remote Engine, prefer an authenticated `https://` endpoint with
 or `tcp://` endpoints are rejected unless `--docker-allow-http` is explicitly
 set.
 
+## Hardware Provider
+
+Enable the read-only Linux hardware collector with `--hardware` or
+`"hardware_enabled": true`. It reads hwmon plus the Linux RAPL, EDAC, CPU
+frequency/thermal-throttle, PCIe AER, and watchdog sysfs interfaces. It never
+writes PWM or any other control file. Temperature, fan, pump, power, voltage,
+current, energy, PWM, humidity, alarm, fault, and chassis-intrusion fields are
+normalized into `hardware.sensor`; reliability state is emitted as
+`hardware.reliability`. `hardware.host` provides the representative system
+temperature and warning/critical alert totals.
+
+Sensor identity is derived from the resolved device path, chip/driver, kind,
+and label rather than the unstable `hwmonN` number. GPU, NVMe, and drivetemp
+chips are excluded so GPU and disk temperatures keep their authoritative
+NVIDIA and SMART providers. Invalid zero, absolute-zero, and implausibly large
+temperature readings are discarded. When Hardware and Proxmox are enabled in
+the same Agent, the hardware host is automatically bound to the local
+`proxmox.node` resource for Plugin-side integration.
+
 ## Proxmox Provider
 
 Run the Agent on the PVE host and provide a read-only API token:
@@ -118,8 +137,9 @@ Run the Agent on the PVE host and provide a read-only API token:
 ```
 
 The Provider discovers PVE nodes, QEMU guests, LXC guests, storage definitions,
-physical disks with best-effort SMART data, ZFS pools, host relationships, and
-QEMU OS details when QGA responds. The normal Agent report remains the
+physical disks with best-effort SMART data, ZFS pools, network interfaces
+(including bridges, bonds, ports, addresses, and VLAN awareness), host
+relationships, and QEMU OS details when QGA responds. The normal Agent report remains the
 authoritative source for the PVE host itself. Inventory endpoints are optional:
 missing PVE permissions or an unsupported endpoint omits only that inventory
 class and does not invalidate the node and guest snapshot. A read-only token

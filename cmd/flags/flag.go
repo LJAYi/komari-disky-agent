@@ -34,6 +34,10 @@ type Config struct {
 	SnapshotInterval         int               `json:"snapshot_interval" env:"DISKY_SNAPSHOT_INTERVAL"`             // 扩展资源快照间隔，单位秒
 	SnapshotTimeout          int               `json:"snapshot_timeout" env:"DISKY_SNAPSHOT_TIMEOUT"`               // 单次快照请求超时，单位秒
 	SnapshotMaxRetries       int               `json:"snapshot_max_retries" env:"DISKY_SNAPSHOT_MAX_RETRIES"`       // 快照上报失败后的重试次数
+	HardwareEnabled          bool              `json:"hardware_enabled" env:"DISKY_HARDWARE_ENABLED"`               // 启用本机 Linux hwmon 只读采集
+	HardwareInstance         string            `json:"hardware_instance" env:"DISKY_HARDWARE_INSTANCE"`             // Provider scope 内稳定实例名
+	HardwareTTLSeconds       int               `json:"hardware_ttl_seconds" env:"DISKY_HARDWARE_TTL_SECONDS"`       // Hardware 快照 TTL
+	HardwareRoot             string            `json:"hardware_root" env:"DISKY_HARDWARE_ROOT"`                     // hwmon 根目录
 	DockerEnabled            bool              `json:"docker_enabled" env:"DISKY_DOCKER_ENABLED"`                   // 启用本机 Docker 资源发现
 	DockerEndpoint           string            `json:"docker_endpoint" env:"DISKY_DOCKER_ENDPOINT"`                 // Docker Engine API 端点
 	DockerInstance           string            `json:"docker_instance" env:"DISKY_DOCKER_INSTANCE"`                 // Provider scope 内稳定实例名
